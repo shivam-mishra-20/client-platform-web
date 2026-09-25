@@ -6,6 +6,7 @@ import DashboardHeader from "@/components/ui/dashboard-header";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { InlineLoader } from "@/components/ElegantLoader";
+import ParentRequests from "@/components/admin/ParentRequests";
 
 interface PendingUser {
   _id: string;
@@ -230,6 +231,8 @@ export default function PendingRegistrationsPage() {
             </div>
           )}
         </div>
+
+        <ParentRequests />
 
         {/* Approval Modal */}
         <AnimatePresence>

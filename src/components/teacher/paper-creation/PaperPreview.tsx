@@ -8,6 +8,7 @@ import { Button } from "../../ui/button";
 import { apiFetch, API_BASE } from "../../../lib/api";
 import { notify } from "../../ui/toast";
 import { MathText } from "../../ui/MathText";
+import { useBrand } from "@/lib/useBrand";
 // Avoid SSR issues: dynamically import browser-only libs when needed
 // import html2pdf and file-saver inside handlers
 
@@ -26,6 +27,7 @@ interface WindowWithMathJax extends Window {
 }
 
 export default function PaperPreview({ formData }: PaperPreviewProps) {
+  const brand = useBrand();
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState<"pdf" | "docx" | null>(null);
   const [savedPaperId, setSavedPaperId] = useState<string | null>(null);
@@ -99,7 +101,7 @@ export default function PaperPreview({ formData }: PaperPreviewProps) {
         board: formData.board,
         date: formData.date,
         duration: formData.duration,
-        instituteName: formData.instituteName,
+        instituteName: formData.instituteName || brand.name,
         totalMarks: calculateTotalMarks(),
         sections: formData.sections.map((section) => ({
           title: section.title,

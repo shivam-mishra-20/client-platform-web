@@ -11,6 +11,7 @@ import PaperBoardSelection from "./paper-creation/PaperBoardSelection";
 import PaperChapterSelection from "./paper-creation/PaperChapterSelection";
 import PaperQuestionSelection from "./paper-creation/PaperQuestionSelection";
 import PaperPreview from "./paper-creation/PaperPreview";
+import { useBrand } from "@/lib/useBrand";
 
 export interface PaperFormData {
   // Basic Info
@@ -74,6 +75,14 @@ export default function CreatePaperFlow() {
   const [formData, setFormData] = useState<PaperFormData>(initialFormData);
 
   const STORAGE_KEY = "createPaperFlow_state";
+  const brand = useBrand();
+
+  // An organization's paper carries its own name from the start. Functional,
+  // so a restored draft's name wins and an edited name is never overwritten.
+  useEffect(() => {
+    if (!brand.isOrganization) return;
+    setFormData((prev) => (prev.instituteName ? prev : { ...prev, instituteName: brand.name }));
+  }, [brand.isOrganization, brand.name]);
 
   // Restore saved state on component mount
   useEffect(() => {

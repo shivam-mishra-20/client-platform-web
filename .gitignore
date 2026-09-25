@@ -42,3 +42,6 @@ next-env.d.ts
 
 # Compiled output from npm run verify
 .verify/
+
+# End-to-end production builds (NEXT_DIST_DIR), kept apart from a running `next dev`
+/.next-e2e/

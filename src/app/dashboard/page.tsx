@@ -1,116 +1,73 @@
 "use client";
+
+/**
+ * Where every sign-in lands: confirm the session, then send the account to its
+ * experience.
+ *
+ *   organization administrator   → App Management (the only admin area)
+ *   organization teacher/student → their dashboard, in the organization shell
+ *   organization parent          → the parent dashboard
+ *   legacy account               → the screens it has always had
+ *   nothing to use here          → an explanation (learner, no institute,
+ *                                  institute closing)
+ */
+
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { fetchMe, getToken, setUser, User } from "../../lib/auth";
-import { motion } from "framer-motion";
-import ElegantLoader from "../../components/ElegantLoader";
+import { fetchMe, getToken, homeFor, setUser, signOut, type User } from "../../lib/auth";
+import { getAccountSource } from "../../lib/session";
+import { unavailableReasonFor } from "../../lib/experience";
+import AuthLoading from "../../components/AuthLoading";
 
 export default function DashboardIndex() {
   const router = useRouter();
-  const [loadingState, setLoadingState] = useState<
-    "loading" | "error" | "success"
-  >("loading");
-  const [loadingMessage, setLoadingMessage] = useState(
-    "Authenticating your session..."
-  );
+  const [message, setMessage] = useState("Signing you in…");
 
   useEffect(() => {
-    const token = getToken();
-    if (!token) {
-      setLoadingState("error");
-      setLoadingMessage("Session expired. Redirecting to login...");
-      setTimeout(() => router.push("/"), 1500);
+    if (!getToken()) {
+      router.replace("/login");
       return;
     }
-
-    // Sequence of loading messages
-    const messages = [
-      "Authenticating your session...",
-      "Fetching your profile...",
-      "Preparing your dashboard...",
-      "Almost there...",
-    ];
-
-    // Show messages in sequence
-    let messageIndex = 0;
-    const messageInterval = setInterval(() => {
-      messageIndex = (messageIndex + 1) % messages.length;
-      setLoadingMessage(messages[messageIndex]);
-    }, 1200);
-
+    const source = getAccountSource();
+    let cancelled = false;
     fetchMe()
       .then((me: unknown) => {
+        if (cancelled) return;
         if (!me || typeof me !== "object") {
-          clearInterval(messageInterval);
-          setLoadingState("error");
-          setLoadingMessage("Authentication failed. Redirecting to login...");
-          setTimeout(() => router.push("/"), 1500);
+          signOut();
           return;
         }
-
-        clearInterval(messageInterval);
-        setLoadingState("success");
-        setLoadingMessage("Access granted! Taking you to your dashboard...");
-
-        const u = me as User;
-        setUser(u);
-        const role = u.role as string | undefined;
-
-        // Slight delay for smooth animation
-        setTimeout(() => {
-          if (role === "admin") router.push("/dashboard/admin");
-          else if (role === "teacher") router.push("/dashboard/teacher");
-          else router.push("/dashboard/student");
-        }, 800);
+        const user = me as User;
+        setUser(user);
+        if (source === "console" && user.accountType === "PUBLIC_LEARNER") {
+          router.replace("/account-unavailable?reason=learner");
+          return;
+        }
+        setMessage("Opening your dashboard…");
+        router.replace(homeFor(user.role, source));
       })
-      .catch(() => {
-        clearInterval(messageInterval);
-        setLoadingState("error");
-        setLoadingMessage("Connection error. Redirecting to login...");
-        setTimeout(() => router.push("/"), 1500);
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const code = (err as { data?: { code?: string } })?.data?.code ?? null;
+        const reason = unavailableReasonFor(code);
+        if (reason) {
+          router.replace(`/account-unavailable?reason=${reason}`);
+          return;
+        }
+        const status = (err as { status?: number })?.status;
+        if (status === 401 || status === 403) {
+          signOut();
+          return;
+        }
+        setMessage("We couldn't reach the server. Retrying…");
+        setTimeout(() => {
+          if (!cancelled) window.location.reload();
+        }, 3000);
       });
-
-    return () => clearInterval(messageInterval);
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
 
-  // Animation variants
-  const containerVariants = {
-    initial: { opacity: 0 },
-    animate: { opacity: 1, transition: { duration: 0.5 } },
-    exit: { opacity: 0 },
-  };
-
-  return (
-    <motion.div
-      className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-gray-50 to-gray-100 p-4"
-      variants={containerVariants}
-      initial="initial"
-      animate="animate"
-      exit="exit"
-    >
-      {/* Only a centered circular loader — card, messages and progress removed */}
-      <motion.div
-        className="flex items-center justify-center w-full"
-        initial={{ scale: 0.95, opacity: 0 }}
-        animate={{ scale: 1, opacity: 1 }}
-        transition={{ delay: 0.1, duration: 0.35 }}
-      >
-        <div className="flex flex-col items-center justify-center h-48">
-          <ElegantLoader
-            size="lg"
-            className={
-              loadingState === "error"
-                ? "text-red-600"
-                : loadingState === "success"
-                ? "text-green-600"
-                : "text-slate-700"
-            }
-          />
-          <span className="mt-6 text-lg text-gray-700 text-center">
-            {loadingMessage}
-          </span>
-        </div>
-      </motion.div>
-    </motion.div>
-  );
+  return <AuthLoading message={message} />;
 }

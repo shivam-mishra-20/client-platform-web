@@ -10,7 +10,8 @@ import { CalendarIcon, ClockIcon } from "lucide-react";
 import AdminTimeSlotsConfig from "@/components/admin/app-management/AdminTimeSlotsConfig";
 import ScheduleImportFlow from "@/components/admin/app-management/ScheduleImportFlow";
 import { toast } from "sonner";
-import { useClassLevels, useClassValues, useRooms, useTenant } from "@/lib/tenant/context";
+import { useClassLevels, useClassValues, useRooms } from "@/lib/tenant/context";
+import { useBrand } from "@/lib/useBrand";
 
 // Dynamically import AdminBatchManagement to avoid SSR issues
 const AdminBatchManagement = dynamic(
@@ -246,13 +247,14 @@ export default function ScheduleManagement() {
   // An exported duty chart or timetable leaves the building — it is printed and
   // circulated. Five places hardcoded "Abhigyan Gurukull" into workbook
   // metadata and footers, so every tenant's export carried another institute's
-  // name. Falls back to what shipped when no organization resolves.
-  const { organizationName } = useTenant();
+  // name. The brand comes from the account: its organization, or — for a
+  // legacy account — the legacy source's profile, as before.
+  const brand = useBrand();
   // Used by the workbook metadata, the footers AND the five headline
   // banners. The banners were literal until this consolidation, which
   // meant a printed duty chart could carry one institute's name in the
   // heading and another's in the footer.
-  const instituteName = organizationName ?? "Abhigyan Gurukull";
+  const instituteName = brand.name;
 
   /**
    * The organization's own label for a class key.

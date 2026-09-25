@@ -5,6 +5,8 @@ import "./globals.css";
 import Navbar from "../components/navbar";
 import { Toaster } from "sonner";
 import { TenantProvider } from "../lib/tenant/context";
+import AuthLoading from "../components/AuthLoading";
+import { PLATFORM_PROFILE } from "../lib/brand";
 
 const poppins = Poppins({
   variable: "--font-poppins",
@@ -12,11 +14,14 @@ const poppins = Poppins({
   weight: ["300", "400", "600", "700"],
 });
 
+// Neutral by default. The signed-in account's organization (or, for a legacy
+// session, the legacy source's profile) replaces title and icon at runtime —
+// see lib/tenant/branding.ts. No institute's identity is the page default.
 export const metadata: Metadata = {
-  title: "Exam Portal",
-  description: "A platform for creating and taking computer-based tests",
+  title: PLATFORM_PROFILE.title,
+  description: "Exams, results, classes and schedules for your institute",
   icons: {
-    icon: "/logo.png",
+    icon: "/brand-mark.svg",
   },
 };
 
@@ -49,7 +54,7 @@ export default function RootLayout({
           </Suspense>
 
           {/* Page content (children) may include client components too — wrap in Suspense */}
-          <Suspense fallback={<div>Loading...</div>}>{children}</Suspense>
+          <Suspense fallback={<AuthLoading />}>{children}</Suspense>
 
           <Suspense fallback={null}>
             <Toaster richColors position="top-right" />

@@ -112,7 +112,8 @@ export const APP_MANAGEMENT_GATES: NavGate[] = [
   {
     href: "/dashboard/admin/app-management/registrations",
     module: "users",
-    anyPermission: ["users.create", "students.create"],
+    // What the server checks on /api/users/pending and approve/reject.
+    anyPermission: ["registrations.review"],
   },
 
   {
@@ -155,7 +156,33 @@ export const APP_MANAGEMENT_GATES: NavGate[] = [
     anyPermission: ["schedule.read"],
   },
   // Likewise: EOD reporting has no module of its own.
-  { href: "/dashboard/admin/app-management/eod", anyPermission: ["reports.read"] },
+  { href: "/dashboard/admin/app-management/eod", anyPermission: ["eod.review"] },
+  // The institute's own settings and its parent links. The server checks the
+  // same permissions on every call; these only decide what the sidebar offers.
+  // The academic tools an organization's administrator reaches only here (the
+  // old admin panel's tabs, which the legacy experience keeps).
+  { href: "/dashboard/admin/app-management/exams", module: "exams", anyPermission: ["exams.read"] },
+  {
+    href: "/dashboard/admin/app-management/question-bank",
+    module: "questionBank",
+    anyPermission: ["questions.read"],
+  },
+  {
+    href: "/dashboard/admin/app-management/create-paper",
+    module: "questionBank",
+    anyPermission: ["questions.create"],
+  },
+  { href: "/dashboard/admin/app-management/papers", module: "questionBank", anyPermission: ["questions.read"] },
+  {
+    href: "/dashboard/admin/app-management/smart-import",
+    module: "questionImport",
+    anyPermission: ["questions.import"],
+  },
+  { href: "/dashboard/admin/app-management/analytics", module: "analytics", anyPermission: ["analytics.read"] },
+  { href: "/dashboard/admin/app-management/ai-guidance", module: "ai", anyPermission: ["org.settings"] },
+
+  { href: "/dashboard/admin/app-management/organization", anyPermission: ["org.read"] },
+  { href: "/dashboard/admin/app-management/parent-requests", anyPermission: ["guardians.manage"] },
 
   {
     href: "/dashboard/admin/app-management/sync",

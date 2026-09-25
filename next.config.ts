@@ -2,6 +2,12 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   /**
+   * Overridable only so an end-to-end build can run beside a developer's
+   * `next dev` without overwriting the `.next` that server is using. Unset in
+   * every real build, so this is `.next` as always.
+   */
+  distDir: process.env.NEXT_DIST_DIR || ".next",
+  /**
    * `@platform/client-core` is vendored into this repository at
    * `vendor/client-core` and installed from there (`file:./vendor/client-core`),
    * so npm symlinks it to a path INSIDE the project root.
@@ -25,7 +31,12 @@ const nextConfig: NextConfig = {
     "puppeteer",
   ],
   typescript: {
-    ignoreBuildErrors: false,
+    // Always false for a real build. A side-by-side end-to-end build
+    // (NEXT_DIST_DIR set) skips Next's in-build check only because Next 15.5
+    // generates its route validator with a wrong relative path under a custom
+    // distDir (`../../app/…` for `src/app`); those runs type-check with
+    // `tsc --noEmit` separately.
+    ignoreBuildErrors: Boolean(process.env.NEXT_DIST_DIR),
   },
   typedRoutes: false,
   images: {

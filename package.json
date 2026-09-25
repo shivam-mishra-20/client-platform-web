@@ -11,7 +11,8 @@
     "verify:public-tests": "tsc scripts/verify-public-test-admin.ts src/lib/publicTests.ts src/lib/api.ts --outDir .verify --module commonjs --target es2020 --moduleResolution node --lib es2020,dom --skipLibCheck --esModuleInterop --types node && node .verify/scripts/verify-public-test-admin.js",
     "sync:client-core": "node scripts/sync-client-core.js",
     "verify:client-core": "node scripts/sync-client-core.js --check",
-    "verify": "npm run verify:public-tests && npm run verify:tenant && npm run verify:client-core",
+    "verify": "npm run verify:public-tests && npm run verify:tenant && npm run verify:session && npm run verify:client-core",
+    "verify:session": "tsc scripts/verify-session-routing.ts src/lib/loginResolver.ts src/lib/experience.ts src/lib/session.ts --outDir .verify --module commonjs --target es2020 --moduleResolution node --lib es2020,dom --skipLibCheck --esModuleInterop --types node && node .verify/scripts/verify-session-routing.js",
     "verify:tenant": "tsc scripts/verify-tenant-access.ts src/lib/tenant/access.ts src/lib/tenant/registry.ts src/lib/tenant/branding.ts --outDir .verify --module commonjs --target es2020 --moduleResolution node --lib es2020,dom --skipLibCheck --esModuleInterop --types node && node .verify/scripts/verify-tenant-access.js"
   },
   "dependencies": {

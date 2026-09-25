@@ -24,16 +24,20 @@
          makes every existing component and every `.bg-primary` utility below
          tenant-aware without being edited.
 
-     An organization with no branding configured gets exactly these values,
-     which are exactly what shipped before this file was touched. */
-  --brand-primary: var(--sage-green);
-  --brand-primary-hover: #8a9a70;
-  --brand-primary-soft: #eef1e8;
-  --brand-on-primary: #111111;
-  --brand-secondary: var(--moss-green);
-  --brand-secondary-hover: #4a6e49;
+     The `--brand-*` defaults are NEUTRAL (lib/brand.ts NEUTRAL_BRAND): the
+     public screens and an organization with no colours of its own must not
+     paint in another institute's palette, even for the first frame. The three
+     legacy names above keep their original values for the legacy screens,
+     and a legacy session re-applies the original palette to every token. */
+  --brand-primary: #4F46E5;
+  --brand-primary-rgb: 79 70 229;
+  --brand-primary-hover: #4338CA;
+  --brand-primary-soft: #EEF2FF;
+  --brand-on-primary: #ffffff;
+  --brand-secondary: #0EA5E9;
+  --brand-secondary-hover: #0284C7;
   --brand-on-secondary: #ffffff;
-  --brand-accent: var(--dark-olive);
+  --brand-accent: #0F172A;
   --brand-on-accent: #ffffff;
 }
 

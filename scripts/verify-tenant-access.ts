@@ -74,6 +74,7 @@ const SERVER_MODULES = [
 
 const SERVER_PERMISSIONS = [
   'users.read', 'users.create', 'users.update', 'users.delete', 'users.invite',
+  'registrations.review', 'guardians.manage',
   'roles.read', 'roles.create', 'roles.update', 'roles.delete',
   'students.read', 'students.create', 'students.update', 'students.delete', 'students.import',
   'teachers.read', 'teachers.create', 'teachers.update', 'teachers.delete',
@@ -88,6 +89,7 @@ const SERVER_PERMISSIONS = [
   'homework.read', 'homework.manage', 'materials.read', 'materials.manage',
   'doubts.read', 'doubts.respond', 'courses.read', 'courses.manage',
   'leaves.read', 'leaves.approve', 'announcements.read', 'announcements.manage',
+  'holidays.manage', 'eod.review', 'notifications.send', 'enquiries.manage',
   'analytics.read', 'reports.read', 'reports.export',
   'org.read', 'org.settings', 'org.branding', 'org.integrations',
   'audit.read', 'ai.generate', 'ai.read',

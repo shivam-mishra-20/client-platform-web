@@ -1,42 +1,63 @@
-import { apiFetch } from './api';
+import { apiFetch, LEGACY_API_BASE, PLATFORM_API_BASE, requestAt } from './api';
 import { notifyAuthChanged, resetTenantState } from './tenant/context';
+import { resolveLogin, type LoginFailure } from './loginResolver';
+import { clearSessionStorage, getAccountSource, readToken, storeSession, type AccountSource } from './session';
+import { homeForSource } from './experience';
 
 export type Credentials = { email: string; password: string };
-export type User = { id?: string; email?: string; role?: 'admin' | 'teacher' | 'student' | string; name?: string; classLevel?: string; batch?: string; firebaseUid?: string };
+export type User = { id?: string; email?: string; role?: 'admin' | 'teacher' | 'student' | 'parent' | string; name?: string; classLevel?: string; batch?: string; firebaseUid?: string; accountType?: string };
 
-// backend returns { token, user }
-export type LoginResponse = { token?: string; user?: User } | Record<string, unknown>;
+export { getAccountSource };
+export type { AccountSource };
 
-export async function login(credentials: Credentials) {
-	// expects backend to return { accessToken, user }
-	const data = (await apiFetch('/auth/login', {
-		method: 'POST',
-		body: JSON.stringify(credentials),
-	})) as LoginResponse;
-						if (data && typeof data === 'object') {
-				const rec = data as Record<string, unknown>;
-				if ('token' in rec && typeof rec['token'] === 'string') {
-					if (typeof window !== 'undefined') {
-						// store as accessToken for existing client code
-						localStorage.setItem('accessToken', rec['token'] as string);
-										// store user with extra firebase fields if present
-										localStorage.setItem('user', JSON.stringify((rec['user'] as User) ?? null));
-					}
-					// The token just changed, so the tenant context belongs to a
-					// different session. Without this the provider keeps serving
-					// the previous user's modules and permissions until a full
-					// page reload — and in a single-page app that may be never.
-					notifyAuthChanged();
-				}
-			}
-	return data;
+/** A sign-in the systems refused, with the one sentence to show for it. */
+export class LoginError extends Error {
+	reason: LoginFailure;
+	constructor(reason: LoginFailure, message: string) {
+		super(message);
+		this.reason = reason;
+	}
 }
 
+/**
+ * Sign in with one form, whichever system the account belongs to.
+ *
+ * `resolveLogin` asks the organization system first and the legacy system
+ * second (see loginResolver.ts for the rule). The system that accepts the
+ * credentials becomes the session's SOURCE: every later request goes there, and
+ * it decides which screens the account gets.
+ */
+export async function login(credentials: Credentials): Promise<{ source: AccountSource; user: User }> {
+	const result = await resolveLogin(credentials, {
+		platformBase: PLATFORM_API_BASE,
+		legacyBase: LEGACY_API_BASE,
+		post: (base, path, body) => requestAt(base, path, { method: 'POST', body }),
+		get: (base, path, token) => requestAt(base, path, { token }),
+	});
+	if (!result.ok) throw new LoginError(result.reason, result.message);
+
+	// A new session starts from nothing: whatever the previous person left in
+	// this browser — their organization, colours, cached context — goes first.
+	logout();
+	storeSession({
+		source: result.source,
+		token: result.token,
+		refreshToken: result.refreshToken,
+		user: result.user,
+	});
+	notifyAuthChanged();
+	return { source: result.source, user: result.user as User };
+}
+
+/**
+ * Forget the session in this browser: tokens, the account, its source, the
+ * organization context, the organization hint, cached data and branding. Does
+ * not navigate — `signOut` does.
+ */
 export function logout() {
 	try {
 		if (typeof window !== 'undefined') {
-			localStorage.removeItem('accessToken');
-			localStorage.removeItem('user');
+			clearSessionStorage();
 			// Clears the cached context, forgets the organization hint and puts
 			// the default palette back. The next person at this browser may
 			// belong to a different institute, and leaving the previous one's
@@ -49,9 +70,17 @@ export function logout() {
 	}
 }
 
+/**
+ * Sign out and land on the public sign-in screen — with a full page load, so
+ * nothing the previous session rendered survives in memory.
+ */
+export function signOut(): void {
+	logout();
+	if (typeof window !== 'undefined') window.location.replace('/login?signedOut=1');
+}
+
 export function getToken() {
-	if (typeof window === 'undefined') return null;
-	return localStorage.getItem('accessToken');
+	return readToken();
 }
 
 export function getAuthHeader(): Record<string, string> {
@@ -90,4 +119,22 @@ export async function getAdminStats() {
 export async function fetchMe() {
 	const { apiFetch } = await import('./api');
 	return apiFetch('/auth/me');
+}
+
+/**
+ * Where an account belongs after signing in — one definition for every router.
+ * An organization administrator lands in App Management; a legacy account on
+ * the screens it always had. See lib/experience.ts.
+ */
+export function homeFor(role: string | undefined, source: AccountSource | null = getAccountSource()): string {
+	return homeForSource(role, source);
+}
+
+/** Sign this account out on every device, then locally. */
+export async function logoutEverywhere() {
+	try {
+		await apiFetch('/auth/logout-all', { method: 'POST' });
+	} finally {
+		signOut();
+	}
 }

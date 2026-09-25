@@ -37,8 +37,10 @@ import React, {
   useState,
 } from "react";
 import { apiFetch } from "../api";
-import { applyBranding } from "./branding";
+import { applyBranding, type ApplyBrandingOptions } from "./branding";
 import { forgetOrgHint, rememberOrgHint } from "./orgHint";
+import { getAccountSource, readToken as readSessionToken } from "../session";
+import { LEGACY_PROFILE, PLATFORM_PROFILE } from "../brand";
 import {
   gateDecision,
   isWritable,
@@ -98,15 +100,26 @@ export interface TenantContextValue {
 const TenantCtx = createContext<TenantContextValue | null>(null);
 
 function readToken(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = localStorage.getItem("accessToken");
-    if (!raw || raw === "null" || raw === "undefined" || !raw.trim()) return null;
-    return raw;
-  } catch {
-    return null;
-  }
+  return readSessionToken();
 }
+
+/**
+ * Organization and public screens: an organization's own branding, or — when
+ * it has none, or none is known — a neutral palette and the platform's name.
+ * Never the legacy source's.
+ */
+const NEUTRAL: ApplyBrandingOptions = {
+  palette: "neutral",
+  fallbackTitle: PLATFORM_PROFILE.title,
+  fallbackFavicon: null,
+};
+
+/** A legacy session: the original palette, title and icon, as it always had. */
+const LEGACY: ApplyBrandingOptions = {
+  palette: "legacy",
+  fallbackTitle: LEGACY_PROFILE.title,
+  fallbackFavicon: LEGACY_PROFILE.faviconUrl,
+};
 
 /** A short, stable key for a token — the whole JWT is long and needless here. */
 function cacheKey(token: string): string {
@@ -186,6 +199,22 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     if (typeof window === "undefined") return;
     const token = readToken();
 
+    if (token && getAccountSource() === "legacy") {
+      // ── A legacy session ───────────────────────────────────────────────────
+      // The legacy system has no organizations: nothing to resolve, and no
+      // reason to ask its production API for an endpoint it may not serve on
+      // every page load. Gates stay permissive (no context), which is exactly
+      // how the legacy screens have always run.
+      clearCache();
+      setContext(null);
+      setPublicOrg(null);
+      setError(null);
+      applyBranding(null, null, LEGACY);
+      publishState("legacy");
+      setLoading(false);
+      return;
+    }
+
     if (!token) {
       publishState("loading");
       // ── Pre-authentication ───────────────────────────────────────────────
@@ -199,12 +228,12 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
         const res = (await apiFetch("/org/branding")) as PublicBrandingPayload;
         const org = (res?.organization ?? null) as TenantOrganization | null;
         setPublicOrg(org);
-        applyBranding(org?.branding, org?.name);
+        applyBranding(org?.branding, org?.name, NEUTRAL);
         if (org?.slug) rememberOrgHint(org.slug);
         publishState(org ? "resolved" : "legacy");
       } catch {
         setPublicOrg(null);
-        applyBranding(null);
+        applyBranding(null, null, NEUTRAL);
         publishState("legacy");
       } finally {
         setLoading(false);
@@ -219,7 +248,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       // until the network answers: a cached copy is a good guess, not an
       // authority, and anything waiting for the real answer should keep waiting.
       setContext(cached);
-      applyBranding(cached.organization?.branding, cached.organization?.name);
+      applyBranding(cached.organization?.branding, cached.organization?.name, NEUTRAL);
       setLoading(false);
     }
 
@@ -231,7 +260,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       setPublicOrg(null);
       setError(null);
       writeCache(token, payload);
-      applyBranding(payload.organization?.branding, payload.organization?.name);
+      applyBranding(payload.organization?.branding, payload.organization?.name, NEUTRAL);
       publishState(payload.organization?.id ? "resolved" : "legacy");
       // Remembered so the NEXT visit's login screen is branded before anyone
       // has typed anything.
@@ -241,7 +270,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       // every gate reads UNKNOWN and therefore permits, which is precisely the
       // pre-tenancy behaviour.
       setError(e instanceof Error ? e.message : "Failed to load organization context");
-      if (!cached) applyBranding(null);
+      if (!cached) applyBranding(null, null, NEUTRAL);
       // A failed load is indistinguishable from api-legacy as far as the gates
       // are concerned: nothing is known, so nothing is denied.
       publishState("legacy");
@@ -261,6 +290,25 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     // Same tab: dispatched by login()/logout(). Other tabs: the storage event.
     window.addEventListener(AUTH_CHANGED_EVENT, bump);
     const onStorage = (e: StorageEvent) => {
+      // A different ACCOUNT (or none) in another tab: this tab's screens,
+      // in-memory data and API base all belong to the old one, so start over.
+      // Compared by account id, not by value: pages rewrite `user` with fresh
+      // profile fields all the time, and a token rotating changes neither.
+      const idOf = (raw: string | null) => {
+        try {
+          const u = JSON.parse(raw ?? "null") as { id?: string; _id?: string } | null;
+          return u?.id ?? u?._id ?? null;
+        } catch {
+          return null;
+        }
+      };
+      if (
+        (e.key === "user" && idOf(e.oldValue) !== idOf(e.newValue)) ||
+        (e.key === "accountSource" && e.oldValue !== e.newValue)
+      ) {
+        window.location.reload();
+        return;
+      }
       if (e.key === "accessToken") bump();
     };
     window.addEventListener("storage", onStorage);
@@ -387,6 +435,6 @@ export function notifyAuthChanged(): void {
 export function resetTenantState(): void {
   clearCache();
   forgetOrgHint();
-  applyBranding(null);
+  applyBranding(null, null, NEUTRAL);
   notifyAuthChanged();
 }

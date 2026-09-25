@@ -24,6 +24,7 @@
  */
 
 import type { TenantBranding } from './types';
+import { NEUTRAL_BRAND } from '../brand';
 
 /** The palette `globals.css` defines. Kept here so a reset restores it exactly. */
 export const DEFAULT_BRAND = {
@@ -51,10 +52,13 @@ export interface BrandTokens {
  *
  * Pure, so it can be asserted on directly without a DOM.
  */
-export function brandTokens(branding: TenantBranding | null | undefined): BrandTokens {
-  const primary = normalizeHex(branding?.primaryColor) ?? DEFAULT_BRAND.primary;
-  const accent = normalizeHex(branding?.accentColor) ?? DEFAULT_BRAND.accent;
-  const secondary = normalizeHex(branding?.secondaryColor) ?? DEFAULT_BRAND.cta;
+export function brandTokens(
+  branding: TenantBranding | null | undefined,
+  defaults: { primary: string; cta: string; accent: string } = DEFAULT_BRAND,
+): BrandTokens {
+  const primary = normalizeHex(branding?.primaryColor) ?? defaults.primary;
+  const accent = normalizeHex(branding?.accentColor) ?? defaults.accent;
+  const secondary = normalizeHex(branding?.secondaryColor) ?? defaults.cta;
 
   return {
     '--brand-primary': primary,
@@ -89,13 +93,51 @@ export function brandTokens(branding: TenantBranding | null | undefined): BrandT
  * colours behind. That reset matters on logout, when the next screen may belong
  * to a different organization or to none.
  */
+/**
+ * The tab title branding has chosen — and kept.
+ *
+ * Next's App Router re-renders the layout's static `<title>` on every
+ * client-side navigation, which silently put the page default back over the
+ * organization's name one click after sign-in. Branding owns the title, so it
+ * holds it: whenever the head changes and the title is not the chosen one, it
+ * is put back. Nothing else in the application writes the title.
+ */
+let heldTitle: string | null = null;
+let titleObserver: MutationObserver | null = null;
+
+function holdTitle(title: string): void {
+  heldTitle = title;
+  if (document.title !== title) document.title = title;
+  if (!titleObserver && typeof MutationObserver !== 'undefined') {
+    titleObserver = new MutationObserver(() => {
+      if (heldTitle && document.title !== heldTitle) document.title = heldTitle;
+    });
+    titleObserver.observe(document.head, { subtree: true, childList: true, characterData: true });
+  }
+}
+
+export interface ApplyBrandingOptions {
+  /**
+   * The palette when the organization chose no colours. `legacy` (the default)
+   * is the original sage/moss/olive and is used only for legacy sessions;
+   * organization and public screens pass `neutral`, so an institute that has
+   * configured nothing is never painted in another institute's colours.
+   */
+  palette?: 'legacy' | 'neutral';
+  /** The tab title when neither branding nor organization name gives one. */
+  fallbackTitle?: string | null;
+  /** The favicon when the branding has none. Null leaves the page default. */
+  fallbackFavicon?: string | null;
+}
+
 export function applyBranding(
   branding: TenantBranding | null | undefined,
   organizationName?: string | null,
+  options: ApplyBrandingOptions = {},
 ): void {
   if (typeof document === 'undefined') return;
 
-  const tokens = brandTokens(branding);
+  const tokens = brandTokens(branding, options.palette === 'neutral' ? NEUTRAL_BRAND : DEFAULT_BRAND);
   const root = document.documentElement;
   for (const [name, value] of Object.entries(tokens)) {
     root.style.setProperty(name, value);
@@ -107,15 +149,19 @@ export function applyBranding(
 
   const appName = (branding?.appName || organizationName || '').trim();
   if (appName) {
-    document.title = appName;
+    holdTitle(appName);
     root.setAttribute('data-org-name', appName);
   } else {
     root.removeAttribute('data-org-name');
+    if (options.fallbackTitle) holdTitle(options.fallbackTitle);
   }
 
-  const favicon = branding?.faviconUrl || branding?.logoUrl;
+  // A previous organization's icon must not outlive it: with no favicon of its
+  // own, the link this function created is REMOVED, which puts the page's
+  // default icon back, rather than left pointing at someone else's logo.
+  const favicon = branding?.faviconUrl || branding?.logoUrl || options.fallbackFavicon || null;
+  let link = document.querySelector<HTMLLinkElement>('link[rel="icon"][data-brand]');
   if (favicon) {
-    let link = document.querySelector<HTMLLinkElement>('link[rel="icon"][data-brand]');
     if (!link) {
       link = document.createElement('link');
       link.rel = 'icon';
@@ -123,5 +169,7 @@ export function applyBranding(
       document.head.appendChild(link);
     }
     link.href = favicon;
+  } else if (link) {
+    link.remove();
   }
 }

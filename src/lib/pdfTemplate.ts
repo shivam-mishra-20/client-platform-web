@@ -1,3 +1,4 @@
+import { LEGACY_PROFILE } from './brand';
 export interface PdfOptionQuestion {
   text: string;
 }
@@ -57,7 +58,9 @@ export function renderPaperHtml(
     instituteName?: string;
   }
 ): string {
-  const instituteName = (opts?.instituteName || '').trim() || 'Abhigyan Gurukull';
+  // Callers send the account's brand; this is only the last resort for a
+  // request that sends none, which only ever came from the legacy screens.
+  const instituteName = (opts?.instituteName || '').trim() || LEGACY_PROFILE.name;
   const baseHref = opts?.baseHref;
   const assetBase = opts?.assetBase?.replace(/\/?$/, "");
   const escapeAttr = (s: unknown) => String(s ?? "").replace(/"/g, "&quot;");

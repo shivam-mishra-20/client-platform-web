@@ -2,8 +2,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { getToken, getUser, fetchMe, logout, User } from "../lib/auth";
-import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { getToken, getUser, fetchMe, signOut, User } from "../lib/auth";
+import { usePathname, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTenant } from "../lib/tenant/context";
 import { visible } from "../lib/tenant/access";
@@ -13,11 +13,20 @@ import {
   TEACHER_NAV_GATES,
   gateForHref,
 } from "../lib/tenant/registry";
+import { isPublicPath, roleMenu } from "../lib/experience";
+import { LEGACY_PROFILE } from "../lib/brand";
+import { useSession } from "../lib/useSession";
+import ClientTopBar from "./client/ClientTopBar";
 
 type Role = "admin" | "teacher" | "student" | null;
 
-export default function Navbar() {
-  const router = useRouter();
+/**
+ * The top navigation of the LEGACY experience — unchanged in what it renders
+ * for a legacy account. Its menus come from `roleMenu` (shared with the
+ * organization shell, so a tab added for one exists for both) and its fallback
+ * name, tagline and logo from the legacy source's profile.
+ */
+function LegacyNavbar() {
   const pathname = usePathname(); // For active link detection
   const search = useSearchParams();
   const [isAuthed, setAuthed] = useState(false);
@@ -49,124 +58,14 @@ export default function Navbar() {
   }, []);
 
   function onLogout() {
-    logout();
-    setAuthed(false);
-    setRole(null);
     setOpen(false);
-    router.push("/");
+    // Clears the whole session and lands on the public sign-in page with a
+    // full reload, so nothing of this account stays in memory.
+    signOut();
   }
 
-  // Build role-based menus (same logic as before)
-  const menu = useMemo(() => {
-    if (!isAuthed || !role) {
-      return [{ href: "/", label: "Home", icon: "home" }];
-    }
-    if (role === "admin") {
-      return [
-        { href: "/dashboard/admin", label: "Dashboard", icon: "dashboard" },
-        { href: "/dashboard/admin?tab=users", label: "Users", icon: "users" },
-        {
-          href: "/dashboard/admin?tab=exams",
-          label: "Exams",
-          icon: "document-text",
-        },
-        // {
-        //   href: "/dashboard/admin?tab=reports",
-        //   label: "Reports",
-        //   icon: "chart-bar",
-        // },
-        {
-          href: "/dashboard/admin?tab=questions",
-          label: "Questions",
-          icon: "question",
-        },
-        {
-          href: "/dashboard/admin?tab=create-paper",
-          label: "Create paper",
-          icon: "question",
-        },
-        {
-          href: "/dashboard/admin?tab=papers",
-          label: "Question Papers",
-          icon: "document-text",
-        },
-        {
-          href: "/dashboard/admin?tab=smart-import",
-          label: "Smart Import",
-          icon: "sparkles",
-        },
-      ];
-    }
-    if (role === "teacher") {
-      return [
-        { href: "/dashboard/teacher", label: "Home", icon: "dashboard" },
-        {
-          href: "/dashboard/teacher?tab=create-paper",
-          label: "Create paper",
-          icon: "question",
-        },
-        {
-          href: "/dashboard/teacher?tab=exams",
-          label: "Exams",
-          icon: "document-text",
-        },
-        {
-          href: "/dashboard/teacher?tab=ai",
-          label: "Add Questions",
-          icon: "sparkles",
-        },
-        {
-          href: "/dashboard/teacher?tab=papers",
-          label: "Question Papers",
-          icon: "document-text",
-        },
-        {
-          href: "/dashboard/teacher?tab=import",
-          label: "Smart Import",
-          icon: "upload",
-        },
-        // {
-        //   href: "/dashboard/teacher?tab=analytics",
-        //   label: "Analytics",
-        //   icon: "chart-pie",
-        // },
-
-        // {
-        //   href: "/dashboard/teacher?tab=reports",
-        //   label: "Reports",
-        //   icon: "chart-bar",
-        // },
-        {
-          href: "/dashboard/teacher/reviews",
-          label: "Reviews",
-          icon: "clipboard",
-        },
-      ];
-    }
-    // student
-    return [
-      {
-        href: "/dashboard/student?tab=exams",
-        label: "Exams",
-        icon: "document-text",
-      },
-      {
-        href: "/dashboard/student?tab=progress",
-        label: "Progress",
-        icon: "chart-bar",
-      },
-      {
-        href: "/dashboard/student?tab=practice",
-        label: "Practice",
-        icon: "academic-cap",
-      },
-      {
-        href: "/dashboard/student?tab=results",
-        label: "Results",
-        icon: "clipboard",
-      },
-    ];
-  }, [isAuthed, role]);
+  // Build role-based menus (same entries as before, from the shared table)
+  const menu = useMemo(() => roleMenu(role, isAuthed), [isAuthed, role]);
 
   // ── Module- and permission-driven navigation ───────────────────────────────
   // The role still decides WHICH menu is built — that has not changed. What is
@@ -192,8 +91,8 @@ export default function Navbar() {
   }, [menu, role, tenant.context]);
 
   const branding = tenant.branding;
-  const brandName = tenant.organizationName ?? "Abhigyan Gurukull";
-  const brandTagline = branding.tagline ?? (tenant.isTenantResolved ? null : "Tree of Knowledge");
+  const brandName = tenant.organizationName ?? LEGACY_PROFILE.name;
+  const brandTagline = branding.tagline ?? (tenant.isTenantResolved ? null : LEGACY_PROFILE.tagline);
 
   // Helper to check if a menu item is active
   const isActive = (href: string) => {
@@ -457,7 +356,7 @@ export default function Navbar() {
               }}
             >
               <Image
-                src={branding.logoUrl || "/logo.png"}
+                src={branding.logoUrl || LEGACY_PROFILE.logoUrl || "/logo.png"}
                 alt={brandName}
                 width={48}
                 height={48}
@@ -616,3 +515,22 @@ export default function Navbar() {
   );
 }
 
+/**
+ * Which navigation a page gets:
+ *
+ *   public screens         none — they carry their own header (PublicShell)
+ *   not signed in          none — protected pages send the visitor to sign in
+ *   legacy session         the legacy top navigation, as it always was
+ *   organization session   the organization's branded shell (ClientTopBar)
+ *
+ * A dispatcher rather than branches inside one component, so each navigation
+ * keeps its own hooks in a fixed order however the session changes.
+ */
+export default function Navbar() {
+  const pathname = usePathname();
+  const session = useSession();
+  if (!session.ready || isPublicPath(pathname)) return null;
+  if (!session.authed) return null;
+  if (session.source === "legacy") return <LegacyNavbar />;
+  return <ClientTopBar />;
+}

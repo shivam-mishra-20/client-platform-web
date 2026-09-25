@@ -1,7 +1,9 @@
 import { getOrgHint } from './tenant/orgHint';
+import { clearSessionStorage, getAccountSource, type AccountSource } from './session';
+import type { HttpResult } from './loginResolver';
 
 /**
- * The API base, including the `/api` suffix.
+ * The ORGANIZATION system's API base, including the `/api` suffix.
  *
  * ── Why a production build refuses to guess ─────────────────────────────────
  * This used to read `process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:5000/api'`,
@@ -21,8 +23,37 @@ import { getOrgHint } from './tenant/orgHint';
  */
 const CONFIGURED_API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || '').trim().replace(/\/+$/, '');
 
-export const API_BASE =
+export const PLATFORM_API_BASE =
 	CONFIGURED_API_BASE || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5000/api');
+
+/**
+ * The LEGACY system's API base (the original deployment over `abhigyangurukul`).
+ *
+ * No development fallback, on purpose: an unset variable means this build has
+ * no legacy source, and legacy accounts are simply not offered. Guessing an
+ * address here would send people's passwords somewhere nobody chose.
+ */
+export const LEGACY_API_BASE = (process.env.NEXT_PUBLIC_LEGACY_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+/** The API base for an account source. */
+export function apiBaseFor(source: AccountSource | null): string {
+	return source === 'legacy' ? LEGACY_API_BASE : PLATFORM_API_BASE;
+}
+
+/**
+ * The base for the session in THIS browser, read on every call — so a request
+ * made after signing in goes to the system that signed the person in.
+ */
+export function sessionApiBase(): string {
+	return apiBaseFor(getAccountSource());
+}
+
+/**
+ * The session's base, resolved once per page load, for the call sites that
+ * build their own URLs (downloads, event streams, images). Signing in and out
+ * always reloads the page, so this cannot outlive the session it was read for.
+ */
+export const API_BASE = typeof window === 'undefined' ? PLATFORM_API_BASE : sessionApiBase();
 
 /** True when this build shipped with no address configured. */
 export const API_BASE_CONFIGURED = API_BASE !== '';
@@ -36,8 +67,50 @@ const UNCONFIGURED =
  * would otherwise produce a same-origin path that 404s against this app.
  */
 export function requireApiBase(): string {
-	if (!API_BASE) throw new Error(UNCONFIGURED);
-	return API_BASE;
+	const base = sessionApiBase();
+	if (!base) throw new Error(UNCONFIGURED);
+	return base;
+}
+
+/**
+ * One request to an explicit base that never throws: `status: 0` for no answer.
+ * For the sign-in flow, which asks two systems in turn and must tell "no such
+ * account" from "could not reach it".
+ */
+export async function requestAt(
+	base: string,
+	path: string,
+	init: { method?: string; body?: unknown; token?: string } = {},
+): Promise<HttpResult> {
+	try {
+		const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+		if (init.token) headers.Authorization = `Bearer ${init.token}`;
+		const res = await fetch(`${base}${path}`, {
+			method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
+			headers,
+			body: init.body === undefined ? undefined : JSON.stringify(init.body),
+		});
+		let data: unknown = null;
+		try {
+			data = await res.json();
+		} catch {
+			// not json
+		}
+		return { status: res.status, data };
+	} catch {
+		return { status: 0, data: null };
+	}
+}
+
+/**
+ * The session is over (revoked, expired past refresh, organization gone):
+ * forget it entirely and go back to sign-in. A hard navigation, so no screen
+ * keeps rendering the previous person's data from memory.
+ */
+function endSession(): void {
+	if (typeof window === 'undefined') return;
+	clearSessionStorage();
+	window.location.replace('/login?session=expired');
 }
 
 /**
@@ -54,7 +127,61 @@ export function requireApiBase(): string {
  */
 export const API_ORIGIN = API_BASE.replace(/\/api\/?$/, '');
 
-export async function apiFetch(path: string, options: RequestInit = {}) {
+/** The session's API origin, read now — for code that builds a URL long after load. */
+export function sessionApiOrigin(): string {
+	return sessionApiBase().replace(/\/api\/?$/, '');
+}
+
+/**
+ * Refreshable sessions.
+ *
+ * The web panel signs in with `session: 'refresh'`: a 15-minute access token
+ * and a rotating 30-day refresh token, instead of the legacy 10-year token. When
+ * the server answers TOKEN_EXPIRED, the next request refreshes ONCE — shared by
+ * every request that expired at the same moment — and retries. A session the
+ * server has revoked (password change, "sign out everywhere", an admin signing
+ * this account out) is cleared, so the route guard sends the person to sign in.
+ */
+let refreshing: Promise<boolean> | null = null;
+
+export function refreshSession(): Promise<boolean> {
+	if (refreshing) return refreshing;
+	refreshing = (async () => {
+		try {
+			const refreshToken = typeof window !== 'undefined' ? localStorage.getItem('refreshToken') : null;
+			if (!refreshToken) return false;
+			const res = await fetch(`${requireApiBase()}/auth/refresh`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ refreshToken }),
+			});
+			if (!res.ok) {
+				localStorage.removeItem('refreshToken');
+				return false;
+			}
+			const body = (await res.json()) as { token?: string; refreshToken?: string };
+			if (!body.token || !body.refreshToken) return false;
+			localStorage.setItem('accessToken', body.token);
+			localStorage.setItem('refreshToken', body.refreshToken);
+			return true;
+		} catch {
+			return false;
+		}
+	})();
+	const done = refreshing;
+	void done.finally(() => {
+		refreshing = null;
+	});
+	return done;
+}
+
+function sessionCode(data: unknown): string | null {
+	return data && typeof data === 'object' && typeof (data as { code?: unknown }).code === 'string'
+		? String((data as { code: string }).code)
+		: null;
+}
+
+export async function apiFetch(path: string, options: RequestInit = {}, _retried = false): Promise<unknown> {
 	const url = path.startsWith('http') ? path : `${requireApiBase()}${path.startsWith('/') ? path : `/${path}`}`;
 
 	const headers = new Headers(options.headers || {});
@@ -116,6 +243,18 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
 	} catch {
 		// not json
 	}
+
+		if (res.status === 401 && token && typeof window !== 'undefined') {
+			const code = sessionCode(data);
+			if (code === 'TOKEN_EXPIRED' && !_retried && (await refreshSession())) {
+				return apiFetch(path, options, true);
+			}
+			if (code === 'SESSION_REVOKED' || code === 'TOKEN_EXPIRED' || code === 'ORG_NOT_FOUND') {
+				// This credential is finished; keep nothing that would resurrect it,
+				// and nothing of the person it belonged to.
+				endSession();
+			}
+		}
 
 		if (!res.ok) {
 					function getErrorMessage(obj: unknown): string | null {

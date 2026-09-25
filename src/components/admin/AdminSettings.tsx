@@ -8,11 +8,9 @@ type Setting = { key: string; value: unknown; description?: string };
 export default function AdminSettings() {
   const [items, setItems] = useState<Setting[]>([]);
   const [loading, setLoading] = useState(false);
-  const [form, setForm] = useState<Setting>({
-    key: "feature.example",
-    value: true,
-    description: "Example toggle",
-  });
+  // Starts empty: these are this institute's own stored settings, and a
+  // pre-filled example key invited saving a setting nothing reads.
+  const [form, setForm] = useState<Setting>({ key: "", value: "", description: "" });
   const [saving, setSaving] = useState(false);
 
   async function load() {
@@ -45,6 +43,7 @@ export default function AdminSettings() {
   }
 
   async function remove(key: string) {
+    if (!confirm(`Delete the setting "${key}"? Features that read it fall back to their defaults.`)) return;
     await apiFetch(`/admin/settings/${encodeURIComponent(key)}`, {
       method: "DELETE",
     });
@@ -57,7 +56,14 @@ export default function AdminSettings() {
       animate={{ opacity: 1 }}
       className="space-y-6"
     >
-      <h2 className="text-2xl font-semibold text-accent">System Settings</h2>
+      <div>
+        <h3 className="text-base font-semibold text-slate-900">Stored settings</h3>
+        <p className="mt-1 text-sm text-slate-500">
+          Values your institute&apos;s features store for themselves — for example the timetable&apos;s time slots,
+          which the Schedule screen manages. Only your institute&apos;s own settings are listed. Change one here only
+          if you know which feature reads it.
+        </p>
+      </div>
 
       <div className="bg-white/80 backdrop-blur p-4 rounded-xl border border-gray-100 shadow-sm space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -87,7 +93,7 @@ export default function AdminSettings() {
           />
         </div>
         <button
-          disabled={saving}
+          disabled={saving || !form.key.trim()}
           onClick={save}
           className="px-4 py-2 bg-cta text-white rounded-lg disabled:opacity-50"
         >
