@@ -262,9 +262,10 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       writeCache(token, payload);
       applyBranding(payload.organization?.branding, payload.organization?.name, NEUTRAL);
       publishState(payload.organization?.id ? "resolved" : "legacy");
-      // Remembered so the NEXT visit's login screen is branded before anyone
-      // has typed anything.
-      if (payload.organization?.slug) rememberOrgHint(payload.organization.slug);
+      // Deliberately NOT remembered as the next sign-in screen's hint: once
+      // this session ends, whoever uses the browser next must not see this
+      // account's institute. A sign-in screen is branded only by its address
+      // (the Host, or an institute's own `?org=` link).
     } catch (e) {
       // A failed context load must not break the application. Without a payload
       // every gate reads UNKNOWN and therefore permits, which is precisely the

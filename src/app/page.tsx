@@ -54,7 +54,7 @@ export default function Home() {
   return (
     <PublicShell>
       <section className="mx-auto grid max-w-6xl items-center gap-12 px-4 pb-16 pt-10 sm:px-6 lg:grid-cols-[1.1fr_0.9fr] lg:pt-16">
-        <div>
+        <div className="auth-rise">
           <span className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs font-medium text-slate-600 shadow-sm ring-1 ring-slate-200">
             <span className="h-1.5 w-1.5 rounded-full" style={{ background: "var(--brand-primary)" }} />
             {brand.isOrganization ? "Welcome" : "For institutes, teachers, students and parents"}
@@ -87,7 +87,7 @@ export default function Home() {
           </div>
         </div>
 
-        <div className="relative">
+        <div className="auth-rise relative" style={{ animationDelay: "120ms" }}>
           <div
             aria-hidden="true"
             className="absolute -inset-6 rounded-[2rem] opacity-60 blur-2xl"

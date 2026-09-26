@@ -18,6 +18,9 @@ export type AccountSource = 'console' | 'legacy';
 
 export const SOURCE_KEY = 'accountSource';
 
+/** The API base that accepted the sign-in (see loginResolver.ts `base`). */
+export const BASE_KEY = 'accountApiBase';
+
 /**
  * Everything a signed-in session leaves in localStorage. `logout` removes all of
  * it; a key added to a feature that holds a user's data belongs in this list.
@@ -27,9 +30,14 @@ export const SESSION_KEYS = [
   'refreshToken',
   'user',
   SOURCE_KEY,
+  BASE_KEY,
   'aiquestion_metadata',
   // CreatePaperFlow's saved draft: a paper in progress is the author's data.
   'createPaperFlow_state',
+  // The organization hint as an older build kept it: for the whole browser, and
+  // still naming the last account's institute after it signed out. The hint
+  // now lives in sessionStorage (tenant/orgHint.ts), cleared below.
+  'orgHint',
 ] as const;
 
 function local(): Storage | null {
@@ -63,6 +71,7 @@ export function storeSession(input: {
   token: string;
   refreshToken?: string | null;
   user: unknown;
+  base?: string | null;
 }): void {
   const store = local();
   if (!store) return;
@@ -71,6 +80,18 @@ export function storeSession(input: {
   else store.removeItem('refreshToken');
   store.setItem('user', JSON.stringify(input.user ?? null));
   store.setItem(SOURCE_KEY, input.source);
+  if (input.base) store.setItem(BASE_KEY, input.base);
+  else store.removeItem(BASE_KEY);
+}
+
+/**
+ * The API base recorded at sign-in, or null. Callers accept it only when it is
+ * one of this build's configured bases (api.ts), so a value planted in storage
+ * can never send requests anywhere else.
+ */
+export function storedApiBase(): string | null {
+  if (!readToken()) return null;
+  return local()?.getItem(BASE_KEY) || null;
 }
 
 /**

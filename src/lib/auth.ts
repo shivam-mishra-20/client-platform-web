@@ -1,6 +1,6 @@
 import { apiFetch, LEGACY_API_BASE, PLATFORM_API_BASE, requestAt } from './api';
 import { notifyAuthChanged, resetTenantState } from './tenant/context';
-import { resolveLogin, type LoginFailure } from './loginResolver';
+import { resolveLogin, type LoginFailure, type LoginStep } from './loginResolver';
 import { clearSessionStorage, getAccountSource, readToken, storeSession, type AccountSource } from './session';
 import { homeForSource } from './experience';
 
@@ -27,12 +27,16 @@ export class LoginError extends Error {
  * credentials becomes the session's SOURCE: every later request goes there, and
  * it decides which screens the account gets.
  */
-export async function login(credentials: Credentials): Promise<{ source: AccountSource; user: User }> {
+export async function login(
+	credentials: Credentials,
+	options: { onStep?: (step: LoginStep) => void } = {},
+): Promise<{ source: AccountSource; user: User }> {
 	const result = await resolveLogin(credentials, {
 		platformBase: PLATFORM_API_BASE,
 		legacyBase: LEGACY_API_BASE,
 		post: (base, path, body) => requestAt(base, path, { method: 'POST', body }),
 		get: (base, path, token) => requestAt(base, path, { token }),
+		progress: options.onStep,
 	});
 	if (!result.ok) throw new LoginError(result.reason, result.message);
 
@@ -44,6 +48,7 @@ export async function login(credentials: Credentials): Promise<{ source: Account
 		token: result.token,
 		refreshToken: result.refreshToken,
 		user: result.user,
+		base: result.base,
 	});
 	notifyAuthChanged();
 	return { source: result.source, user: result.user as User };

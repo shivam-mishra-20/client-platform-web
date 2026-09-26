@@ -33,7 +33,12 @@ export default function PublicShell({
           background:
             "radial-gradient(56rem 28rem at 0% -10%, var(--brand-primary-soft), transparent 65%), radial-gradient(40rem 24rem at 100% 0%, rgb(var(--brand-primary-rgb, 79 70 229) / 0.07), transparent 60%)",
         }}
-      />
+      >
+        {/* The same slow, brand-lit field as the sign-in screen (globals.css auth-*). */}
+        <div className="auth-blob auth-blob-a" style={{ width: "30rem", height: "30rem", top: "-12rem", left: "-8rem", background: "var(--brand-primary)", opacity: 0.1 }} />
+        <div className="auth-blob auth-blob-b" style={{ width: "26rem", height: "26rem", top: "8rem", right: "-9rem", background: "var(--brand-secondary)", opacity: 0.1 }} />
+        <div className="auth-grid absolute inset-0" />
+      </div>
 
       <header className="relative z-10">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">

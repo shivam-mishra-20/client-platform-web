@@ -13,7 +13,11 @@
  *   · that every old admin-panel address has an App Management equivalent for
  *     an organization's administrator, and platform tools have none;
  *   · which screens are public;
- *   · that signing out removes every key a session writes (lib/session.ts).
+ *   · that signing out removes every key a session writes (lib/session.ts);
+ *   · that the sign-in reports its progress without it changing any decision;
+ *   · that an organization hint lives only as long as the tab that learned it
+ *     (lib/tenant/orgHint.ts) — a signed-out screen never wears a previous
+ *     session's institute.
  *
  * Pure: no server, no browser. The end-to-end proof against real backends is
  * central-be `npm run safety:web-login`.
@@ -307,6 +311,94 @@ async function main() {
   eq('ORG_DELETING → institute closing', unavailableReasonFor('ORG_DELETING'), 'closing');
   eq('anything else → no explanation screen', unavailableReasonFor('PERMISSION_DENIED'), null);
 
+  /* ══ 8b. One backend, pointed at the legacy database ══════════════════ */
+  section('a backend serving the LEGACY database at the organization address');
+  {
+    const { result, calls } = await resolve({
+      platformLogin: ok(),
+      platformContext: { status: 200, data: { organization: null, dataSource: 'legacy' } },
+    });
+    eq('an account it accepts is a legacy account (legacy screens)', sourceOf(result), 'legacy');
+    eq('...served by the address that accepted it', result.ok ? field(result, 'base') : null, PLATFORM);
+    check('...and no other system is asked', !calls.some((c) => c.includes('legacy/')));
+  }
+  {
+    const refusalBody = {
+      code: 'ORGANIZATION_ACCOUNT',
+      status: 'organization-account',
+      message: 'This account belongs to an organization. Sign in through your organization instead.',
+    };
+    const { result, calls } = await resolve({ platformLogin: { status: 403, data: refusalBody } });
+    eq('an organization account refused by a legacy deployment → "belongs to an organization"', reasonOf(result), 'organization');
+    eq('...in the server words', messageOf(result), refusalBody.message);
+    eq('...and nothing else is tried', calls.length, 1);
+  }
+  {
+    const { result } = await resolve({ platformLogin: ok(), platformContext: orgContext });
+    eq('an organization account keeps the organization address', result.ok ? field(result, 'base') : null, PLATFORM);
+    const other = await resolve({ platformLogin: missing, legacyLogin: ok() });
+    eq('a legacy-system account keeps the legacy address', other.result.ok ? field(other.result, 'base') : null, LEGACY);
+  }
+
+  /* ══ 8c. Progress, reported — never deciding ══════════════════════════ */
+  section('the sign-in reports its progress, and progress decides nothing');
+  {
+    const run = async (script: Script, bases?: { platform?: string; legacy?: string }) => {
+      const { d, calls } = deps(script, bases);
+      const steps: string[] = [];
+      d.progress = (step) => steps.push(step);
+      const result = await resolveLogin({ email: 'a@b.test', password: 'pw' }, d);
+      return { result, calls, steps };
+    };
+    let r = await run({ platformLogin: ok(), platformContext: orgContext });
+    eq('an organization account: verifying, then resolving', r.steps, ['verifying', 'resolving']);
+    r = await run({ platformLogin: missing, legacyLogin: ok() });
+    eq('a legacy account found by asking the second system: verifying, then resolving', r.steps, ['verifying', 'resolving']);
+    eq('...and still a legacy session', sourceOf(r.result), 'legacy');
+    r = await run({ platformLogin: wrong }, { legacy: '' });
+    eq('one system, wrong password: only verifying', r.steps, ['verifying']);
+    r = await run({ platformLogin: { status: 403, data: { status: 'pending' } } });
+    eq('a refusal: only verifying', r.steps, ['verifying']);
+    const { d } = deps({ platformLogin: ok(), platformContext: orgContext });
+    d.progress = () => {
+      throw new Error('display failed');
+    };
+    const survived = await resolveLogin({ email: 'a@b.test', password: 'pw' }, d);
+    eq('a progress callback that throws cannot break a sign-in', sourceOf(survived), 'console');
+  }
+
+  /* ══ 8d. The organization hint belongs to the tab ═════════════════════ */
+  section("an organization hint lives only as long as the tab that learned it");
+  {
+    const local = new Map<string, string>();
+    const tab = new Map<string, string>();
+    const store = (m: Map<string, string>) => ({
+      getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
+      setItem: (k: string, v: string) => void m.set(k, String(v)),
+      removeItem: (k: string) => void m.delete(k),
+      clear: () => m.clear(),
+      key: (i: number) => [...m.keys()][i] ?? null,
+      get length() {
+        return m.size;
+      },
+    });
+    const win = { localStorage: store(local), sessionStorage: store(tab), location: { search: '?org=lakeside' } };
+    (globalThis as unknown as { window: unknown }).window = win;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const hint = require('../src/lib/tenant/orgHint') as typeof import('../src/lib/tenant/orgHint');
+    eq('an address naming an organization is the hint', hint.getOrgHint(), 'lakeside');
+    check('...kept for this tab (sessionStorage)', tab.get('orgHint') === 'lakeside');
+    check('...and never for the whole browser (localStorage)', !local.has('orgHint'));
+    win.location.search = '';
+    eq('it survives the click away from that address', hint.getOrgHint(), 'lakeside');
+    hint.forgetOrgHint();
+    eq('forgotten on sign-out', hint.getOrgHint(), null);
+    local.set('orgHint', 'previous-institute');
+    eq("an older build's browser-wide copy is never read", hint.getOrgHint(), null);
+    hint.forgetOrgHint();
+    check('...and is removed when the hint is forgotten', !local.has('orgHint'));
+  }
+
   /* ══ 9. Signing out ════════════════════════════════════════════════════ */
   section('signing out removes everything a session wrote');
   {
@@ -343,10 +435,26 @@ async function main() {
     }
     check('sessionStorage is empty (context cache, import drafts)', sessionStore.size === 0);
     eq('no session → no source', session.getAccountSource(), null);
-    check('the organization hint is left to resetTenantState (it forgets it)', local.has('orgHint'));
+    check("an older build's browser-wide organization hint is gone too", !local.has('orgHint'));
 
     local.set('accessToken', 'abc.def.ghi');
     eq('a token from before sources existed is the organization system\'s', session.getAccountSource(), 'console');
+    session.clearSessionStorage();
+
+    // The address a session talks to: the one that accepted it, but only if
+    // this build knows that address.
+    process.env.NEXT_PUBLIC_API_BASE_URL = PLATFORM;
+    process.env.NEXT_PUBLIC_LEGACY_API_BASE_URL = LEGACY;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const api = require('../src/lib/api') as typeof import('../src/lib/api');
+    session.storeSession({ source: 'legacy', token: 'abc.def.ghi', user: { id: 'u2' }, base: PLATFORM });
+    eq('a legacy account accepted at the organization address keeps talking to it', api.sessionApiBase(), PLATFORM);
+    session.storeSession({ source: 'legacy', token: 'abc.def.ghi', user: { id: 'u2' }, base: 'https://elsewhere.example/api' });
+    eq('an address this build does not know is ignored (falls back to the source default)', api.sessionApiBase(), LEGACY);
+    session.storeSession({ source: 'console', token: 'abc.def.ghi', user: { id: 'u3' } });
+    eq('no recorded address → the source default', api.sessionApiBase(), PLATFORM);
+    session.clearSessionStorage();
+    check('signing out forgets the recorded address', !local.has('accountApiBase'));
   }
 
   console.log('');

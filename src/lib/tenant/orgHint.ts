@@ -12,28 +12,48 @@
  * `NEXT_PUBLIC_ORG` baked at build time would quietly turn that into one build
  * per tenant, which is the thing this phase is meant to eliminate.
  *
- * So the hint is only ever LEARNED at runtime, from three runtime sources, in
+ * So the hint is only ever LEARNED at runtime, from two runtime sources, in
  * descending authority:
  *
- *   1. `?org=<slug>` — explicit, and how the end-to-end suite drives two
- *      tenants through one deployment without DNS for either.
- *   2. the remembered slug from the last resolved context in this browser —
- *      which is what brands the login page on a return visit.
- *   3. nothing, and the server falls back to the request's Host, which is the
+ *   1. `?org=<slug>` — explicit: an institute's own sign-in link, and how the
+ *      end-to-end suite drives two tenants through one deployment without DNS
+ *      for either.
+ *   2. nothing, and the server falls back to the request's Host, which is the
  *      production path and needs no client involvement at all.
+ *
+ * ── Held for the TAB, not the browser ───────────────────────────────────────
+ * The hint from a link is kept in sessionStorage, so it survives the clicks
+ * away from the URL that carried it (landing → sign-in) and a refresh — and
+ * nothing longer. It used to live in localStorage, where it also remembered
+ * the last signed-in account's organization; after that session ended, the
+ * sign-in screen still wore the previous person's institute — its name, logo
+ * and colours — for whoever used the browser next. Signing out and a session
+ * ending both clear sessionStorage, so no hint outlives the session or tab
+ * that learned it. An older build's localStorage copy is never read, and is
+ * removed on sign-out (session.ts SESSION_KEYS).
  *
  * It is a ROUTING hint and grants nothing. The server treats it as a lookup
  * key, rejects it outright when it disagrees with a signed token, and
- * re-derives the organization from the claim on every authenticated request.
+ * re-derives the organization from the claim on every authenticated request —
+ * and the client sends it only when there is no token (api.ts).
  */
 
 const STORAGE_KEY = 'orgHint';
 
-export function rememberOrgHint(slugOrId: string | null | undefined): void {
-  if (typeof window === 'undefined') return;
+function tabStorage(): Storage | null {
   try {
-    if (slugOrId) localStorage.setItem(STORAGE_KEY, String(slugOrId));
-    else localStorage.removeItem(STORAGE_KEY);
+    return typeof window === 'undefined' ? null : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberOrgHint(slugOrId: string | null | undefined): void {
+  const store = tabStorage();
+  if (!store) return;
+  try {
+    if (slugOrId) store.setItem(STORAGE_KEY, String(slugOrId));
+    else store.removeItem(STORAGE_KEY);
   } catch {
     // Private-mode storage refusal. The Host still resolves in production.
   }
@@ -44,12 +64,12 @@ export function getOrgHint(): string | null {
   try {
     const fromQuery = new URLSearchParams(window.location.search).get('org');
     if (fromQuery && fromQuery.trim()) {
-      // Persist it, so the hint survives the navigation away from the URL that
-      // carried it — otherwise branding would vanish on the first click.
+      // Kept for this tab, so the hint survives the navigation away from the
+      // URL that carried it — otherwise branding would vanish on the first click.
       rememberOrgHint(fromQuery.trim());
       return fromQuery.trim();
     }
-    return localStorage.getItem(STORAGE_KEY);
+    return tabStorage()?.getItem(STORAGE_KEY) ?? null;
   } catch {
     return null;
   }
@@ -58,4 +78,10 @@ export function getOrgHint(): string | null {
 /** Cleared on logout: the next person at this browser may be a different tenant. */
 export function forgetOrgHint(): void {
   rememberOrgHint(null);
+  try {
+    // A copy an older build kept for the whole browser.
+    if (typeof window !== 'undefined') window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // storage refused — nothing to forget
+  }
 }

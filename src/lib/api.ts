@@ -1,5 +1,5 @@
 import { getOrgHint } from './tenant/orgHint';
-import { clearSessionStorage, getAccountSource, type AccountSource } from './session';
+import { clearSessionStorage, getAccountSource, storedApiBase, type AccountSource } from './session';
 import type { HttpResult } from './loginResolver';
 
 /**
@@ -45,6 +45,11 @@ export function apiBaseFor(source: AccountSource | null): string {
  * made after signing in goes to the system that signed the person in.
  */
 export function sessionApiBase(): string {
+	// The base that accepted the sign-in, when it is one this build knows —
+	// a legacy account accepted at the organization address (one backend
+	// serving the legacy database) stays with that address.
+	const recorded = storedApiBase();
+	if (recorded && (recorded === PLATFORM_API_BASE || recorded === LEGACY_API_BASE)) return recorded;
 	return apiBaseFor(getAccountSource());
 }
 

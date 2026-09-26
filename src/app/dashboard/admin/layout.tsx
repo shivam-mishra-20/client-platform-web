@@ -10,6 +10,13 @@
  * biometric attendance) have no equivalent and land on App Management's
  * overview.
  *
+ * Everything here is an ADMINISTRATOR's, in either experience. A teacher,
+ * student or parent who arrives by address goes to their own home instead —
+ * before any of it renders. Several of these screens (App Management's EOD,
+ * schedule, leaves and attendance tools) have no guard of their own, and
+ * without this a teacher who typed the address was shown the administrator's
+ * sidebar and tool.
+ *
  * This is navigation. Authorization stays on the server, which refuses those
  * tools to organizations that do not own them whatever the browser asks for.
  */
@@ -18,7 +25,7 @@ import React, { Suspense, useEffect } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import AuthLoading from "@/components/AuthLoading";
 import { useSession } from "@/lib/useSession";
-import { APP_MANAGEMENT, consoleAdminPath } from "@/lib/experience";
+import { APP_MANAGEMENT, consoleAdminPath, homeForSource } from "@/lib/experience";
 
 function AdminGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() ?? "";
@@ -27,14 +34,24 @@ function AdminGuard({ children }: { children: React.ReactNode }) {
   const session = useSession();
 
   const inAppManagement = pathname === APP_MANAGEMENT || pathname.startsWith(`${APP_MANAGEMENT}/`);
-  const redirect = session.ready && session.authed && session.source === "console" && !inAppManagement;
+  // A stored account with no role yet is left to the page's own check
+  // (`Protected` asks the server), rather than guessed at.
+  const notAdmin = session.ready && session.authed && session.role !== null && session.role !== "admin";
+  const translate = session.ready && session.authed && !notAdmin && session.source === "console" && !inAppManagement;
+  const destination = notAdmin
+    ? homeForSource(session.role, session.source)
+    : translate
+      ? consoleAdminPath(pathname, search)
+      : null;
 
   useEffect(() => {
-    if (redirect) router.replace(consoleAdminPath(pathname, search));
-  }, [redirect, pathname, search, router]);
+    if (destination) router.replace(destination);
+  }, [destination, router]);
 
-  if (inAppManagement) return <>{children}</>;
-  if (!session.ready || redirect) return <AuthLoading message="Opening App Management…" />;
+  if (!session.ready || destination) {
+    const message = notAdmin ? "Opening your dashboard…" : translate ? "Opening App Management…" : "Checking your session…";
+    return <AuthLoading message={message} />;
+  }
   return <>{children}</>;
 }
 
