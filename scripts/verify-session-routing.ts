@@ -62,6 +62,7 @@ type Script = {
   platformLogin?: HttpResult;
   platformContext?: HttpResult;
   legacyLogin?: HttpResult;
+  legacyContext?: HttpResult;
 };
 
 const ok = (extra: Record<string, unknown> = {}): HttpResult => ({
@@ -75,7 +76,8 @@ const rejected: HttpResult = { status: 403, data: { message: 'Your account regis
 const throttled: HttpResult = { status: 429, data: { message: 'Too many attempts' } };
 const down: HttpResult = { status: 0, data: null };
 const broken: HttpResult = { status: 502, data: null };
-const orgContext: HttpResult = { status: 200, data: { organization: { id: 'org1', name: 'Lakeside Academy' } } };
+const orgContext: HttpResult = { status: 200, data: { organization: { id: 'org1', name: 'Lakeside Academy' }, dataSource: 'platform' } };
+const legacyRealmContext: HttpResult = { status: 200, data: { organization: null, dataSource: 'legacy' } };
 const unattachedContext: HttpResult = { status: 403, data: { code: 'TENANT_REQUIRED' } };
 
 function deps(script: Script, bases: { platform?: string; legacy?: string } = {}) {
@@ -93,7 +95,8 @@ function deps(script: Script, bases: { platform?: string; legacy?: string } = {}
     async get(base, path, token) {
       calls.push(`GET ${base === PLATFORM ? 'platform' : 'legacy'}${path}`);
       if (token !== 'tkn') throw new Error('context read with the wrong token');
-      return script.platformContext ?? orgContext;
+      if (base === PLATFORM) return script.platformContext ?? orgContext;
+      return script.legacyContext ?? legacyRealmContext;
     },
   };
   return { d, calls };
@@ -126,7 +129,11 @@ async function main() {
   {
     const { result, calls } = await resolve({ platformLogin: missing, legacyLogin: ok({ role: 'teacher' }) });
     eq('an account the organization system does not know is a legacy account', sourceOf(result), 'legacy');
-    eq('...found by asking the legacy system second', calls, ['POST platform/auth/login', 'POST legacy/auth/login']);
+    eq('...found by asking the legacy system second, which declares its realm', calls, [
+      'POST platform/auth/login',
+      'POST legacy/auth/login',
+      'GET legacy/me/context',
+    ]);
   }
   {
     const { result } = await resolve({ platformLogin: wrong, legacyLogin: ok() });
@@ -139,20 +146,21 @@ async function main() {
       sourceOf(result),
       'legacy',
     );
-    eq('...the legacy system is asked with the same credentials', calls[calls.length - 1], 'POST legacy/auth/login');
+    check('...the legacy system is asked with the same credentials', calls.includes('POST legacy/auth/login'));
   }
   {
     const { result, calls } = await resolve({ platformLogin: ok({ accountType: 'PUBLIC_LEARNER' }) });
-    eq('a public learner is an organization-system account (routed to its explanation later)', sourceOf(result), 'console');
+    eq('a public learner gets no session here — the form explains the learning app', reasonOf(result), 'learner');
     check('...without a context read (learners have no organization)', !calls.includes('GET platform/me/context'));
+    check('...and without asking the legacy system', !calls.some((c) => c.includes('legacy/')));
   }
   {
     const { result } = await resolve({ platformLogin: ok(), platformContext: { status: 423, data: { code: 'ORG_DELETING' } } });
-    eq('an organization being closed is still that organization\'s account (the dashboard explains)', sourceOf(result), 'console');
+    eq('an organization being closed gets no session — the form says so', reasonOf(result), 'closing');
   }
   {
     const { result } = await resolve({ platformLogin: ok(), platformContext: down });
-    eq('a context read that fails keeps the organization account (nothing suggests otherwise)', sourceOf(result), 'console');
+    eq('a context read that cannot be answered → no session, "unavailable"', reasonOf(result), 'unavailable');
   }
   {
     const body = { token: 'tkn', refreshToken: 'rfr', user: { id: 'u1' } };
@@ -232,13 +240,55 @@ async function main() {
   {
     const { result, calls } = await resolve({ legacyLogin: ok() }, { platform: '' });
     eq('no organization base → the legacy system alone', sourceOf(result), 'legacy');
-    check('...asked directly', calls.length === 1 && calls[0] === 'POST legacy/auth/login');
+    eq('...asked directly, then its realm confirmed', calls, ['POST legacy/auth/login', 'GET legacy/me/context']);
   }
   {
     const { result } = await resolve({}, { platform: '', legacy: '' });
     eq('no base at all → "not set up"', reasonOf(result), 'unconfigured');
   }
   check('every failure has a message', Object.values(LOGIN_MESSAGES).every((m) => typeof m === 'string' && m.length > 10));
+
+  /* ══ 4b. An accepted password is not yet a session ══════════════════════ */
+  section('a session exists only once the backend has opened its context');
+  {
+    const cases: [string, HttpResult, string][] = [
+      ['an unexplained 401', { status: 401, data: { message: 'Invalid token' } }, 'context'],
+      ['a revoked session', { status: 401, data: { code: 'SESSION_REVOKED' } }, 'context'],
+      ['another organization\'s context', { status: 403, data: { code: 'TENANT_MISMATCH' } }, 'context'],
+      ['an organization that is gone', { status: 401, data: { code: 'ORG_NOT_FOUND' } }, 'closing'],
+      ['an organization context with no organization', { status: 200, data: { organization: null, dataSource: 'platform' } }, 'context'],
+      ['a context that declares no realm', { status: 200, data: { organization: { id: 'org1' } } }, 'context'],
+      ['a context the service cannot answer', { status: 503, data: null }, 'unavailable'],
+      ['a throttled context read', { status: 429, data: null }, 'throttled'],
+    ];
+    for (const [label, context, reason] of cases) {
+      const { result, calls } = await resolve({ platformLogin: ok(), platformContext: context, legacyLogin: ok() });
+      eq(`organization address, ${label} → "${reason}", no session`, reasonOf(result), reason);
+      check('...marked as accepted-but-not-opened, with no token', field(result, 'accepted') === true && !field(result, 'token'));
+      check('...and never retried against the legacy system', !calls.some((c) => c.includes('legacy/')));
+    }
+  }
+  {
+    const { result } = await resolve({ platformLogin: missing, legacyLogin: ok(), legacyContext: { status: 401, data: { message: 'Invalid token' } } });
+    eq('legacy address, context refused → "context", no session', reasonOf(result), 'context');
+    check('...marked as accepted-but-not-opened', field(result, 'accepted') === true);
+  }
+  {
+    const { result } = await resolve({ platformLogin: missing, legacyLogin: ok(), legacyContext: orgContext });
+    eq('legacy address declaring the organization realm → no session (never an organization session there)', reasonOf(result), 'context');
+  }
+  {
+    const { result } = await resolve({ platformLogin: missing, legacyLogin: ok(), legacyContext: { status: 404, data: null } });
+    eq('legacy address that declares no realm (no /me/context) → no session', reasonOf(result), 'context');
+  }
+  {
+    const { result } = await resolve({ platformLogin: missing, legacyLogin: ok() });
+    eq('legacy address declaring the legacy realm → a legacy session, no organization needed', sourceOf(result), 'legacy');
+  }
+  {
+    const { result } = await resolve({ platformLogin: wrong, legacyLogin: wrong });
+    check('a wrong password is not "accepted"', !field(result, 'accepted'));
+  }
 
   /* ══ 5. Where each account lands ═══════════════════════════════════════ */
   section('where each account lands');

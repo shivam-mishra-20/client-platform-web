@@ -4,13 +4,14 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Button } from '@/components/ui/button';
 import { getToken } from '@/lib/auth';
-import { API_ORIGIN } from '@/lib/api';
+import { API_BASE } from '@/lib/api';
 
-// Derived from the one configured base rather than from a second environment
+// The session's API base (its namespace included: `/api` for the existing
+// system, `/platform-api` for the platform), rather than a second environment
 // variable with a hardcoded localhost fallback. Several calls below are an
 // EventSource stream and cannot go through `apiFetch`, which is why this file
 // still builds URLs by hand — but it no longer builds them from a guess.
-const API_BASE_URL = API_ORIGIN;
+const API_BASE_URL = API_BASE;
 
 interface AutomationStatus {
   isEnabled: boolean;
@@ -104,7 +105,7 @@ export default function AutomationDashboard() {
 
   const connectSSE = useCallback((token: string) => {
     sseRef.current?.close();
-    const url = `${API_BASE_URL}/api/automation/logs`;
+    const url = `${API_BASE_URL}/automation/logs`;
     const es = new EventSource(`${url}?token=${encodeURIComponent(token)}`);
     es.onmessage = (e) => {
       try {
@@ -156,7 +157,7 @@ export default function AutomationDashboard() {
   const fetchAvailableFolders = async () => {
     try {
       const token = getToken();
-      const res = await fetch(`${API_BASE_URL}/api/automation/folders`, {
+      const res = await fetch(`${API_BASE_URL}/automation/folders`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -174,8 +175,8 @@ export default function AutomationDashboard() {
       if (!token) { setError('No authentication token found'); return; }
 
       const [statusRes, statsRes] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/automation/status`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_BASE_URL}/api/automation/stats`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_BASE_URL}/automation/status`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_BASE_URL}/automation/stats`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
 
       if (statusRes.ok) {
@@ -195,7 +196,7 @@ export default function AutomationDashboard() {
   const toggleAutomation = async () => {
     try {
       const token = getToken();
-      const res = await fetch(`${API_BASE_URL}/api/automation/toggle`, {
+      const res = await fetch(`${API_BASE_URL}/automation/toggle`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: !status?.isEnabled }),
@@ -209,7 +210,7 @@ export default function AutomationDashboard() {
     if (!window.confirm('Stop the current automation process?')) return;
     try {
       const token = getToken();
-      const res = await fetch(`${API_BASE_URL}/api/automation/stop`, {
+      const res = await fetch(`${API_BASE_URL}/automation/stop`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       });
@@ -228,7 +229,7 @@ export default function AutomationDashboard() {
       addLog(`Starting automation for ${folderName}...`);
       addLog(uniqueFiles.length > 0 ? `Processing ${uniqueFiles.length} selected file(s)` : 'Processing all EPUB/PDF files in folder');
 
-      const res = await fetch(`${API_BASE_URL}/api/automation/trigger`, {
+      const res = await fetch(`${API_BASE_URL}/automation/trigger`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ folder: folderName, selectedFiles: uniqueFiles, aiProvider: provider, nvidiaModel: nModel }),
@@ -257,7 +258,7 @@ export default function AutomationDashboard() {
     const poll = setInterval(async () => {
       try {
         const token = getToken();
-        const res = await fetch(`${API_BASE_URL}/api/automation/status`, {
+        const res = await fetch(`${API_BASE_URL}/automation/status`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (res.ok) {
@@ -271,7 +272,7 @@ export default function AutomationDashboard() {
                 addLog(`Completed in ${duration}s`);
               }
               const token2 = getToken();
-              const statsRes = await fetch(`${API_BASE_URL}/api/automation/stats?limit=1`, {
+              const statsRes = await fetch(`${API_BASE_URL}/automation/stats?limit=1`, {
                 headers: { Authorization: `Bearer ${token2}` },
               });
               if (statsRes.ok) {

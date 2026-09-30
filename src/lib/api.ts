@@ -3,7 +3,9 @@ import { clearSessionStorage, getAccountSource, storedApiBase, type AccountSourc
 import type { HttpResult } from './loginResolver';
 
 /**
- * The ORGANIZATION system's API base, including the `/api` suffix.
+ * The ORGANIZATION system's API base, including its namespace suffix —
+ * `/platform-api` on the shared backend, where `/api` belongs to the existing
+ * Abhigyan system (that one is LEGACY_API_BASE below).
  *
  * ── Why a production build refuses to guess ─────────────────────────────────
  * This used to read `process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:5000/api'`,
@@ -24,7 +26,7 @@ import type { HttpResult } from './loginResolver';
 const CONFIGURED_API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || '').trim().replace(/\/+$/, '');
 
 export const PLATFORM_API_BASE =
-	CONFIGURED_API_BASE || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5000/api');
+	CONFIGURED_API_BASE || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5000/platform-api');
 
 /**
  * The LEGACY system's API base (the original deployment over `abhigyangurukul`).
@@ -45,12 +47,20 @@ export function apiBaseFor(source: AccountSource | null): string {
  * made after signing in goes to the system that signed the person in.
  */
 export function sessionApiBase(): string {
+	const source = getAccountSource();
 	// The base that accepted the sign-in, when it is one this build knows —
 	// a legacy account accepted at the organization address (one backend
 	// serving the legacy database) stays with that address.
+	//
+	// The legacy address is never an ORGANIZATION session's. One recorded there
+	// was made before /api and /platform-api were separated, when /api was the
+	// organization address: sent there now it reaches the existing system,
+	// which refuses organization accounts (ORGANIZATION_ACCOUNT), and the
+	// dashboard answers that refusal by signing the person out.
 	const recorded = storedApiBase();
-	if (recorded && (recorded === PLATFORM_API_BASE || recorded === LEGACY_API_BASE)) return recorded;
-	return apiBaseFor(getAccountSource());
+	if (recorded && recorded === PLATFORM_API_BASE) return recorded;
+	if (recorded && recorded === LEGACY_API_BASE && source === 'legacy') return recorded;
+	return apiBaseFor(source);
 }
 
 /**
@@ -119,7 +129,10 @@ function endSession(): void {
 }
 
 /**
- * The API ORIGIN, without the `/api` suffix.
+ * The API ORIGIN, without the namespace suffix (`/platform-api` or `/api`).
+ * For static assets served at the origin (e.g. `/uploads/…`) — NOT for API
+ * calls: an API path built on the origin would leave this session's
+ * namespace, so those use the session's base (`API_BASE`) instead.
  *
  * For the handful of callers that cannot go through `apiFetch` — an
  * EventSource stream, which takes a URL and not a fetch — and which therefore
@@ -130,11 +143,11 @@ function endSession(): void {
  *
  * One base, derived from the one variable that is actually configured.
  */
-export const API_ORIGIN = API_BASE.replace(/\/api\/?$/, '');
+export const API_ORIGIN = API_BASE.replace(/\/(?:platform-)?api\/?$/, '');
 
 /** The session's API origin, read now — for code that builds a URL long after load. */
 export function sessionApiOrigin(): string {
-	return sessionApiBase().replace(/\/api\/?$/, '');
+	return sessionApiBase().replace(/\/(?:platform-)?api\/?$/, '');
 }
 
 /**

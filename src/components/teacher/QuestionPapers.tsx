@@ -11,7 +11,7 @@ import {
 import { Modal } from "../ui/modal";
 import { notify } from "../ui/toast";
 import { MathText } from "../ui/MathText";
-import { apiFetch, API_ORIGIN } from "@/lib/api";
+import { apiFetch, API_BASE } from "@/lib/api";
 import {
   DocumentTextIcon,
   SparklesIcon,
@@ -186,9 +186,9 @@ export default function QuestionPapers() {
   async function downloadPaper(p: Paper, type: "pdf" | "doc") {
     setDownloading(`${p._id}:${type}`);
     try {
-      const base =
-        API_ORIGIN;
-      const url = `${base}/api/papers/${p._id}/export/${type}${
+      // The session's base, namespace included (`/api` or `/platform-api`).
+      const base = API_BASE;
+      const url = `${base}/papers/${p._id}/export/${type}${
         type === "pdf" ? "?solutions=true" : ""
       }`;
       const res = await fetch(url, {

@@ -38,7 +38,13 @@ export async function login(
 		get: (base, path, token) => requestAt(base, path, { token }),
 		progress: options.onStep,
 	});
-	if (!result.ok) throw new LoginError(result.reason, result.message);
+	if (!result.ok) {
+		// Credentials a backend accepted but could not open (loginResolver.ts)
+		// are not a session: none was stored, and nothing an earlier session
+		// left in this browser may stand in for it.
+		if (result.accepted) clearSessionStorage();
+		throw new LoginError(result.reason, result.message);
+	}
 
 	// A new session starts from nothing: whatever the previous person left in
 	// this browser — their organization, colours, cached context — goes first.

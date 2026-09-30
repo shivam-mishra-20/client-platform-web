@@ -303,9 +303,11 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
           return null;
         }
       };
+      // The API base too: every request this tab builds was addressed at load.
       if (
         (e.key === "user" && idOf(e.oldValue) !== idOf(e.newValue)) ||
-        (e.key === "accountSource" && e.oldValue !== e.newValue)
+        (e.key === "accountSource" && e.oldValue !== e.newValue) ||
+        (e.key === "accountApiBase" && e.oldValue !== e.newValue)
       ) {
         window.location.reload();
         return;
