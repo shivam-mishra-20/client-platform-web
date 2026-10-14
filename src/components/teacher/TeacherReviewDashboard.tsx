@@ -89,7 +89,16 @@ interface AttemptRow {
   percentile?: number;
   hasManualOverride?: boolean;
   hasSubjectivePending?: boolean;
+  /** Proctoring events the player logged (app/tab left, fullscreen exit, …). */
+  violations?: number;
 }
+
+const ACTIVITY_LABEL: Record<string, string> = {
+  "focus-lost": "Left the exam (app or tab switched)",
+  "fullscreen-exit": "Exited fullscreen",
+  suspicious: "Suspicious activity",
+  navigation: "Navigated away",
+};
 
 interface ReviewSummary {
   exam: { _id: string; title: string; classLevel?: string; batch?: string; totalDurationMins?: number; questionCount: number };
@@ -802,6 +811,14 @@ function TestDetailView({
                             duplicate
                           </span>
                         )}
+                        {(a.violations ?? 0) > 0 && (
+                          <span
+                            className="text-[10px] text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded-full"
+                            title="Times the student left the exam during the attempt — open the attempt for details"
+                          >
+                            {a.violations} proctoring {a.violations === 1 ? "event" : "events"}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-gray-500">{[a.student?.classLevel, a.student?.batch].filter(Boolean).join(" • ")}</div>
                     </td>
@@ -879,6 +896,7 @@ interface TeacherAttemptView {
     rankInTest?: number;
     percentile?: number;
     status: string;
+    activityLogs?: { at?: string; type: string; meta?: { reason?: string } }[];
   };
   exam: { _id: string; title: string };
   sections: { _id: string; title: string; questionIds: string[] }[];
@@ -1030,6 +1048,27 @@ function AttemptReviewModal({
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {!view && <div className="text-center py-10 text-gray-500">Loading…</div>}
+          {view && (view.attempt.activityLogs?.length ?? 0) > 0 && (
+            <details className="rounded-xl border border-red-200 bg-red-50 px-4 py-3">
+              <summary className="cursor-pointer text-sm font-semibold text-red-800">
+                {view.attempt.activityLogs!.length} proctoring{" "}
+                {view.attempt.activityLogs!.length === 1 ? "event" : "events"} during this attempt
+              </summary>
+              <ul className="mt-2 space-y-1 text-sm text-red-900">
+                {view.attempt.activityLogs!.slice(-50).map((ev, i) => (
+                  <li key={i} className="flex justify-between gap-3">
+                    <span>
+                      {ACTIVITY_LABEL[ev.type] || ev.type}
+                      {ev.meta?.reason ? <span className="text-red-700"> · {ev.meta.reason}</span> : null}
+                    </span>
+                    <span className="text-xs text-red-700 whitespace-nowrap">
+                      {ev.at ? new Date(ev.at).toLocaleTimeString("en-IN") : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {view &&
             orderedBySubject.map((qid, flatPos) => {
               const q = view.questions[qid];

@@ -33,6 +33,8 @@ export default function StudentAttendance() {
   const [selectedYear] = useState(new Date().getFullYear());
   const [currentPage, setCurrentPage] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
+  // Shown instead of empty numbers, which would read as "absent every day".
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [studentSort, setStudentSort] = useState<'latest' | 'oldest'>('latest');
   const recordsPerPage = 10;
   
@@ -46,9 +48,17 @@ export default function StudentAttendance() {
         
         setAttendanceRecords(recordsData?.records || []);
         setSummary(summaryData);
+        setLoadError(null);
       } catch (e) {
         console.error('Error loading attendance:', e);
         setAttendanceRecords([]);
+        setSummary(null);
+        const code = (e as { data?: { code?: string } })?.data?.code;
+        setLoadError(
+          code === 'FEATURE_NOT_AVAILABLE'
+            ? 'Attendance is not available for your institute.'
+            : 'We could not load your attendance. Please try again.',
+        );
       } finally {
         setIsLoading(false);
       }
@@ -132,6 +142,12 @@ export default function StudentAttendance() {
         <FaCalendarAlt className="text-emerald-600 text-2xl" />
         <h2 className="text-2xl font-bold text-gray-800">My Attendance</h2>
       </div>
+
+      {loadError && (
+        <div role="alert" className="mb-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+          {loadError}
+        </div>
+      )}
 
       {/* Summary Card */}
       {summary && (

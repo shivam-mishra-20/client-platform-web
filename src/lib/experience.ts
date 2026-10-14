@@ -115,6 +115,7 @@ export function roleMenu(role: string | null | undefined, authed: boolean): Menu
       { href: '/dashboard/teacher', label: 'Home', icon: 'dashboard' },
       { href: '/dashboard/teacher?tab=create-paper', label: 'Create paper', icon: 'question' },
       { href: '/dashboard/teacher?tab=exams', label: 'Exams', icon: 'document-text' },
+      { href: '/dashboard/teacher?tab=bank', label: 'Question Bank', icon: 'question' },
       { href: '/dashboard/teacher?tab=ai', label: 'Add Questions', icon: 'sparkles' },
       { href: '/dashboard/teacher?tab=papers', label: 'Question Papers', icon: 'document-text' },
       { href: '/dashboard/teacher?tab=import', label: 'Smart Import', icon: 'upload' },
@@ -127,8 +128,9 @@ export function roleMenu(role: string | null | undefined, authed: boolean): Menu
   return [
     { href: '/dashboard/student?tab=exams', label: 'Exams', icon: 'document-text' },
     { href: '/dashboard/student?tab=progress', label: 'Progress', icon: 'chart-bar' },
-    { href: '/dashboard/student?tab=practice', label: 'Practice', icon: 'academic-cap' },
     { href: '/dashboard/student?tab=results', label: 'Results', icon: 'clipboard' },
+    { href: '/dashboard/student/schedule', label: 'Timetable', icon: 'calendar' },
+    { href: '/dashboard/student/attendance', label: 'Attendance', icon: 'check-circle' },
   ];
 }
 

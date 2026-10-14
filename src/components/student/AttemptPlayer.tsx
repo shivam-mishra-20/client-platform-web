@@ -6,7 +6,7 @@ import { apiFetch, API_BASE } from "../../lib/api";
 import Protected from "../Protected";
 import ElegantLoader, { InlineLoader } from "../ElegantLoader";
 import { MathText } from "../ui/MathText";
-import { getAnswerSync, syncStatusLabel, type SyncStatus } from "../../lib/answerSync";
+import { getAnswerSync, isRetryableFailure, syncStatusLabel, type SyncStatus } from "../../lib/answerSync";
 import { useTenant } from "@/lib/tenant/context";
 
 type PrimitiveResponse = string | number | string[] | undefined;
@@ -29,6 +29,8 @@ interface AttemptCore {
     scoreAwarded?: number;
     rubricScore?: number;
     aiFeedback?: string;
+    /** The sequence number of the write the server holds for this answer. */
+    clientSeq?: number;
   }[];
   snapshot: {
     sectionOrder: string[];
@@ -126,6 +128,9 @@ export default function AttemptPlayer({ attemptId, mode = "attempt" }: Props) {
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("synced");
   const [submitting, setSubmitting] = useState(false);
   const [submitStatus, setSubmitStatus] = useState<string | null>(null);
+  // Set when a submission could not be completed. Stays on screen until the
+  // server's copy of the attempt says it was submitted.
+  const [submitFailure, setSubmitFailure] = useState<string | null>(null);
   const [submitUnlockAt, setSubmitUnlockAt] = useState<number | null>(null);
 
   const timerRef = useRef<NodeJS.Timeout | null>(null);
@@ -160,11 +165,20 @@ export default function AttemptPlayer({ attemptId, mode = "attempt" }: Props) {
         `/attempts/${attemptId}`
       )) as AttemptViewResponse;
 
+      // Before any answer can be made: the next sequence number must be above
+      // every one the server already holds, or the server will skip the write
+      // (another device, or this browser's storage cleared, restarts at 1).
+      const engine = getAnswerSync(attemptId);
+      const serverMaxSeq = (data.attempt.answers ?? []).reduce(
+        (max, a) => (typeof a.clientSeq === "number" && a.clientSeq > max ? a.clientSeq : max),
+        0
+      );
+      await engine.seedSequence(serverMaxSeq);
+
       // Recovery: overlay any locally-queued (not-yet-synced) answers onto the
       // server view. Covers refresh / crash / offline recovery — an answer the
       // student made never "disappears" just because it hadn't reached the
       // server yet. These local records stay authoritative until synced.
-      const engine = getAnswerSync(attemptId);
       const pending = await engine.listPending();
       for (const rec of pending) {
         const idx = data.attempt.answers.findIndex((a) => a.questionId === rec.questionId);
@@ -235,10 +249,14 @@ export default function AttemptPlayer({ attemptId, mode = "attempt" }: Props) {
         }));
 
         // Retry-with-backoff until the server acknowledges the submit — covers
-        // "connection lost right at exam end". Only network-level failures are
-        // retried; a definitive server response (including SUBMIT_LOCKED) is
-        // surfaced immediately instead of looping forever.
+        // "connection lost right at exam end" and a server that is briefly
+        // down or overloaded (5xx, 429, 408). The server treats a repeated
+        // submit of a finished attempt as a no-op, so retrying is safe. A
+        // definitive server response (including SUBMIT_LOCKED) is surfaced
+        // immediately instead of looping, and the loop itself is bounded.
         let attemptNo = 0;
+        let failure: string | null = null;
+        setSubmitFailure(null);
         for (;;) {
           try {
             setSubmitStatus(attemptNo > 0 ? "Reconnecting — retrying submission..." : null);
@@ -254,20 +272,32 @@ export default function AttemptPlayer({ attemptId, mode = "attempt" }: Props) {
               if (!silent) alert(err.data.message || "You may submit after completing the first half of the exam.");
               break;
             }
-            if (typeof err?.status === "number") {
+            if (err?.status === 401) {
+              // The session could not be refreshed; nothing can be sent until
+              // the student signs in again. The answers stay on this device.
+              failure = "Your session ended before the exam could be submitted.";
+              break;
+            }
+            if (!isRetryableFailure(err?.status)) {
               // Definitive server rejection — retrying won't help.
-              if (!silent) alert(err.data?.message || "Submit failed");
+              failure = err.data?.message || "The server refused the submission.";
               break;
             }
             attemptNo += 1;
             if (attemptNo > 20) {
-              if (!silent) alert("Submit failed — please check your connection and try again.");
+              failure = "We could not reach the server to submit your exam.";
               break;
             }
             await new Promise((r) => setTimeout(r, Math.min(1000 * attemptNo, 8000)));
           }
         }
         setSubmitStatus(null);
+        if (failure) {
+          // Never left to look as if it worked: this stays on screen until the
+          // server's copy of the attempt says it was submitted.
+          setSubmitFailure(failure);
+          if (!silent) alert(`${failure} Your exam has NOT been submitted yet.`);
+        }
         await load();
       } finally {
         submitGuardRef.current = false;
@@ -1001,6 +1031,26 @@ export default function AttemptPlayer({ attemptId, mode = "attempt" }: Props) {
                         </p>
                       </div>
                     </motion.div>
+                  )}
+
+                  {/* Submission failure — shown until the server's copy of the
+                      attempt says it was submitted, so a failed (or silent,
+                      automatic) submit never looks like a successful one. */}
+                  {submitFailure && !view.attempt.submittedAt && (
+                    <div
+                      role="alert"
+                      data-testid="submit-failure"
+                      className="bg-red-50 border-2 border-red-200 rounded-xl p-4"
+                    >
+                      <p className="text-red-800 font-semibold">
+                        Your exam has not been submitted yet.
+                      </p>
+                      <p className="text-red-700 text-sm mt-1">
+                        {submitFailure} Your answers are saved on this device. Check your
+                        connection{submitFailure.startsWith("Your session") ? ", sign in again," : ""}{" "}
+                        and press Submit Exam again.
+                      </p>
+                    </div>
                   )}
 
                   {/* Offline Banner — answers keep saving locally; the exam

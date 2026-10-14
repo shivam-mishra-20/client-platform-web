@@ -51,45 +51,11 @@ function TabLoadingSkeleton() {
   );
 }
 
-// Temporary placeholder for Practice tab with improved styling
-function PracticeTab() {
-  return (
-    <div className="bg-white rounded-lg shadow-sm p-8 mt-4 text-center border border-gray-100">
-      <div className="mx-auto w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mb-4">
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          className="h-8 w-8 text-gray-400"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={1.5}
-            d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"
-          />
-        </svg>
-      </div>
-      <h3 className="text-lg font-medium text-gray-800 mb-2">
-        Practice Mode Coming Soon
-      </h3>
-      <p className="text-sm text-gray-600 max-w-md mx-auto">
-        Practice mode will allow you to test your knowledge with randomly
-        generated questions based on your course material.
-      </p>
-      <motion.button
-        whileHover={{ scale: 1.05 }}
-        whileTap={{ scale: 0.95 }}
-        className="mt-4 px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm rounded-md transition-colors"
-      >
-        Get Notified When Available
-      </motion.button>
-    </div>
-  );
-}
-
-type TabKey = "exams" | "progress" | "results" | "practice";
+// Timetable and Attendance are their own pages (/dashboard/student/schedule,
+// /dashboard/student/attendance). The "Practice Mode — coming soon" placeholder
+// was removed: it promised a feature this page does not offer. An old
+// ?tab=practice link falls through to the Exams redirect below.
+type TabKey = "exams" | "progress" | "results";
 
 // Tab metadata with icons
 const tabsMetadata: Record<TabKey, { label: string; icon: React.ReactNode }> = {
@@ -150,25 +116,6 @@ const tabsMetadata: Record<TabKey, { label: string; icon: React.ReactNode }> = {
       </svg>
     ),
   },
-  practice: {
-    label: "Practice Mode",
-    icon: (
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        className="h-5 w-5"
-        fill="none"
-        viewBox="0 0 24 24"
-        stroke="currentColor"
-      >
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth={2}
-          d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"
-        />
-      </svg>
-    ),
-  },
 };
 
 export default function StudentDashboard() {
@@ -224,8 +171,6 @@ export default function StudentDashboard() {
         return <ProgressTabReal />;
       case "results":
         return <ResultsTabReal />;
-      case "practice":
-        return <PracticeTab />;
       default:
         return null;
     }

@@ -22,7 +22,7 @@
  * refresh shows the plain sign-in rather than repeating "you signed out".
  */
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -229,12 +229,23 @@ function SignedOutToast({ onClose }: { onClose: () => void }) {
   );
 }
 
+// The sign-in renders inside a Suspense boundary (it reads the search params),
+// so it can hydrate AFTER the app-wide tenant provider has already answered —
+// typically when a session is stored, or after the signed-out redirect. Its
+// first client render must still be the server's (placeholders), or React
+// throws a hydration error and re-renders the whole page on the client.
+const subscribeToNothing = () => () => {};
+function useHydrated(): boolean {
+  return useSyncExternalStore(subscribeToNothing, () => true, () => false);
+}
+
 function SignIn() {
   const router = useRouter();
   const params = useSearchParams();
   const session = useSession();
   const brand = useBrand();
   const tenant = useTenant();
+  const hydrated = useHydrated();
   const [notice] = useState<Notice | null>(() => noticeFrom(params));
   const [toast, setToast] = useState(notice === "signed-out");
   const year = new Date().getFullYear();
@@ -264,7 +275,7 @@ function SignIn() {
 
   // The address's organization is known once the public branding lookup has
   // answered (or failed): until then, placeholders — never a guess.
-  const ready = !tenant.loading;
+  const ready = hydrated && !tenant.loading;
 
   return (
     <div className="relative min-h-dvh bg-slate-50 text-slate-900" data-testid="login-screen">

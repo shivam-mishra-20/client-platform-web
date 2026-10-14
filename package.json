@@ -18,10 +18,9 @@
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
     "@heroicons/react": "^2.2.0",
+    "@platform/client-core": "file:./vendor/client-core",
     "@radix-ui/react-dialog": "^1.1.15",
-    "@sparticuz/chromium": "^138.0.2",
     "body-parser": "^2.2.0",
-    "docx": "^9.5.1",
     "exceljs": "^4.4.0",
     "express": "^5.1.0",
     "file-saver": "^2.0.5",
@@ -34,8 +33,6 @@
     "next": "^15.5.9",
     "pdf-parse": "^1.1.1",
     "pdfjs-dist": "^5.4.449",
-    "puppeteer": "^24.22.0",
-    "puppeteer-core": "^24.22.0",
     "react": "19.1.0",
     "react-calendar": "^6.0.0",
     "react-dom": "19.1.0",
@@ -47,8 +44,7 @@
     "sonner": "^2.0.7",
     "tesseract.js": "^6.0.1",
     "tesseract.js-node": "^0.1.0",
-    "xlsx": "^0.18.5",
-    "@platform/client-core": "file:./vendor/client-core"
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",

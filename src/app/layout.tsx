@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import React, { Suspense } from "react";
 import { Poppins } from "next/font/google";
+import { connection } from "next/server";
 import "./globals.css";
 import Navbar from "../components/navbar";
 import { Toaster } from "sonner";
@@ -25,11 +26,15 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Every page renders per request: the Content-Security-Policy's script nonce
+  // (src/middleware.ts) is new on each response, and a prerendered page would
+  // carry none — its scripts would be refused.
+  await connection();
   return (
     <html lang="en">
       <head>

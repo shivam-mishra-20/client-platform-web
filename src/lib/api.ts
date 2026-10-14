@@ -1,6 +1,7 @@
 import { getOrgHint } from './tenant/orgHint';
-import { clearSessionStorage, getAccountSource, storedApiBase, type AccountSource } from './session';
+import { clearSessionStorage, getAccountSource, readToken, storedApiBase, type AccountSource } from './session';
 import type { HttpResult } from './loginResolver';
+import { devLog, redactUrl } from './devLog';
 
 /**
  * The ORGANIZATION system's API base, including its namespace suffix —
@@ -203,23 +204,11 @@ export async function apiFetch(path: string, options: RequestInit = {}, _retried
 	const url = path.startsWith('http') ? path : `${requireApiBase()}${path.startsWith('/') ? path : `/${path}`}`;
 
 	const headers = new Headers(options.headers || {});
-	let token: string | null = null;
-	try {
-		if (typeof window !== 'undefined') {
-			token = localStorage.getItem('accessToken');
-			// Handle case where localStorage has string "null" instead of actual null
-			if (token && token !== 'null' && token !== 'undefined' && token.trim() !== '') {
-				headers.set('Authorization', `Bearer ${token}`);
-				console.log('[apiFetch] Token found and added to headers');
-			} else {
-				console.warn('[apiFetch] No valid token found in localStorage. Token value:', token);
-				token = null;
-				// Don't add Authorization header at all if token is invalid
-			}
-		}
-	} catch {
-		// ignore in SSR
-	}
+	// `readToken` treats the "null"/"undefined" strings older code wrote as no
+	// token, so no Authorization header is sent for them. Nothing about the
+	// token is ever logged.
+	const token: string | null = readToken();
+	if (token) headers.set('Authorization', `Bearer ${token}`);
 
 	// ── Pre-authentication tenant routing ────────────────────────────────────
 	// Only sent when the browser has actually learned an organization, and only
@@ -245,10 +234,10 @@ export async function apiFetch(path: string, options: RequestInit = {}, _retried
 		headers.set('Content-Type', 'application/json');
 	}
 
-	console.log('[apiFetch] Request:', { url, method: options.method || 'GET', hasToken: !!token });
+	devLog('[apiFetch]', options.method || 'GET', redactUrl(url));
 
 	const res = await fetch(url, { 
-		...options, 
+		...options,
 		headers,
 		credentials: 'include' // Ensure cookies and credentials are sent with cross-origin requests
 	});
@@ -291,7 +280,9 @@ export async function apiFetch(path: string, options: RequestInit = {}, _retried
 					}
 
 				const message = getErrorMessage(data) || res.statusText || 'API error';
-			console.error('[apiFetch] Error:', { status: res.status, message, data });
+			// Status and route only — never the response body, which can carry
+			// a student's or parent's details.
+			devLog('[apiFetch] failed', res.status, options.method || 'GET', redactUrl(url));
 			const err = new Error(message) as Error & { status?: number; data?: unknown };
 			err.status = res.status;
 			err.data = data;
@@ -299,4 +290,44 @@ export async function apiFetch(path: string, options: RequestInit = {}, _retried
 		}
 
 	return data;
+}
+
+/**
+ * An authenticated request that hands back the raw `Response`.
+ *
+ * For the callers `apiFetch` does not fit: a file download read as a blob, a
+ * multipart upload whose answer the caller parses itself. They used to call
+ * `fetch` with the token copied out of storage, which skipped the session
+ * handling below — so once the 15-minute access token lapsed, every one of
+ * them failed until some other request happened to renew it.
+ *
+ * Same session rules as `apiFetch`: this session's token is attached, an
+ * expired one is renewed ONCE and the request retried, and a session the
+ * server refuses is ended. What it does not do is parse the body or throw on
+ * an error status — callers read `res.ok` exactly as they did with `fetch`.
+ * A relative `path` is resolved against this session's API base.
+ */
+export async function authFetch(path: string, init: RequestInit = {}, _retried = false): Promise<Response> {
+	const url = path.startsWith('http') ? path : `${requireApiBase()}${path.startsWith('/') ? path : `/${path}`}`;
+	const headers = new Headers(init.headers || {});
+	const token = readToken();
+	if (token) headers.set('Authorization', `Bearer ${token}`);
+
+	const res = await fetch(url, { ...init, headers });
+
+	if (res.status === 401 && token && typeof window !== 'undefined') {
+		let code: string | null = null;
+		try {
+			code = sessionCode(await res.clone().json());
+		} catch {
+			// not json
+		}
+		if (code === 'TOKEN_EXPIRED' && !_retried && (await refreshSession())) {
+			return authFetch(path, init, true);
+		}
+		if (code === 'SESSION_REVOKED' || code === 'TOKEN_EXPIRED' || code === 'ORG_NOT_FOUND') {
+			endSession();
+		}
+	}
+	return res;
 }

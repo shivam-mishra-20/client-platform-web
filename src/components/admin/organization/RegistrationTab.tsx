@@ -19,6 +19,53 @@ const POLICIES: { value: RegistrationPolicy; label: string; detail: string }[] =
   { value: "open", label: "Open", detail: "Students can sign in as soon as they register." },
 ];
 
+/** "Students, Teachers and Parents". */
+function roleList(roles: RegistrationRole[]): string {
+  const names = roles.map((r) => ({ student: "Students", teacher: "Teachers", parent: "Parents" })[r]);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0] ?? "";
+}
+
+/**
+ * The app's register screen as it is right now — from the server's own answer
+ * to the app, so "registration is on" here can never quietly disagree with an
+ * app that shows no form.
+ */
+function InAppStatus({ view }: { view: RegistrationView }) {
+  const live = view.inApp;
+  if (!live) {
+    return !view.deploymentOpen ? (
+      <Notice tone="warn">
+        The platform is not accepting public sign-ups at the moment, so the app shows your message and contact
+        details instead of a form, whatever is chosen here.
+      </Notice>
+    ) : null;
+  }
+  if (live.open) {
+    return (
+      <Notice tone="success">
+        <strong>In your app right now:</strong> the sign-up form is shown for {roleList(live.roles)}.{" "}
+        {live.studentApprovalRequired
+          ? "Each new student waits for an administrator to approve them."
+          : "Students can sign in as soon as they register."}
+      </Notice>
+    );
+  }
+  const why: Record<string, string> = {
+    closed: "you chose By invitation only, so the app tells people their accounts are created for them.",
+    deployment:
+      "your settings allow sign-up, but public registration is switched off on the platform server, so the app cannot take new accounts yet. Ask platform support to switch on public registration.",
+    "not-configured":
+      "your settings allow sign-up, but storage for your app's registrations has not been set up yet. Saving these settings again sets it up; if this message stays, contact platform support.",
+    "unknown-application":
+      "your organization is not active yet, so the app cannot take new accounts. It starts working as soon as the organization is active.",
+  };
+  return (
+    <Notice tone={live.reason === "closed" ? "info" : "warn"}>
+      <strong>In your app right now: no sign-up form</strong> — {why[live.reason ?? "closed"] ?? why.closed}
+    </Notice>
+  );
+}
+
 const ROLES: { role: RegistrationRole; label: string; detail: string }[] = [
   { role: "student", label: "Students", detail: "Always offered while registration is open." },
   { role: "teacher", label: "Teachers", detail: "Always wait for an administrator, whatever the setting above." },
@@ -68,12 +115,7 @@ export default function RegistrationTab({ editable }: { editable: boolean }) {
 
   return (
     <div className="space-y-5">
-      {!view.deploymentOpen ? (
-        <Notice tone="warn">
-          The platform is not accepting public sign-ups at the moment, so the app shows your message and contact
-          details instead of a form, whatever is chosen here.
-        </Notice>
-      ) : null}
+      <InAppStatus view={view} />
 
       <Panel
         title="Public registration"

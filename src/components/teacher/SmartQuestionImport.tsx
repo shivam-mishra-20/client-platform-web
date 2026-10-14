@@ -8,7 +8,7 @@ import {
   ExclamationTriangleIcon,
   XMarkIcon,
 } from "@heroicons/react/24/outline";
-import { apiFetch, API_BASE } from "../../lib/api";
+import { apiFetch, API_BASE, authFetch } from "../../lib/api";
 // Removed inline preview dependencies (MathText/Image) for modal-only flow
 import Router from "next/router";
 import Image from "next/image";
@@ -376,11 +376,8 @@ const SmartQuestionImport: React.FC<SmartImportProps> = ({ onClose }) => {
 
       const base =
         API_BASE;
-      const response = await fetch(`${base}/import-paper`, {
+      const response = await authFetch(`${base}/import-paper`, {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem("accessToken") || ""}`,
-        },
         body: formData,
       });
 

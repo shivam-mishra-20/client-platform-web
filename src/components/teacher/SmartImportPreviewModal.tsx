@@ -1,8 +1,8 @@
 "use client";
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import MathText from "@/components/ui/MathText";
-import { API_ORIGIN } from "@/lib/api";
+import { authFetch } from "@/lib/api";
 import {
   DocumentTextIcon,
   XMarkIcon,
@@ -70,11 +70,6 @@ export default function SmartImportPreviewModal({
   const [diagramFiles, setDiagramFiles] = useState<
     Record<string, File | undefined>
   >({});
-
-  const baseUrl = useMemo(
-    () => API_ORIGIN,
-    []
-  );
 
   function startEdit(id: string) {
     const q = questions.find((x) => x._id === id);
@@ -152,13 +147,10 @@ export default function SmartImportPreviewModal({
           (async () => {
             const form = new FormData();
             form.append("image", file);
-            const resp = await fetch(`${baseUrl}/uploads/image`, {
+            // Relative, so it resolves against this session's API base
+            // (namespace included) — the route is /uploads/image there.
+            const resp = await authFetch("/uploads/image", {
               method: "POST",
-              headers: {
-                Authorization: `Bearer ${
-                  localStorage.getItem("accessToken") || ""
-                }`,
-              },
               body: form,
             });
             if (!resp.ok) return; // don't block other saves

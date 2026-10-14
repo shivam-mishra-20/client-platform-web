@@ -95,3 +95,31 @@ export function shade(hex: string, amount: number): string {
 export function rgbTriplet(hex: string): string {
   return channels(hex).join(' ');
 }
+
+/**
+ * Mix `b` into `a`. `amount` is how much of `b`: 0 is `a`, 1 is `b`.
+ *
+ * Invalid input returns `a` unchanged rather than NaN, because a colour token
+ * that is `#NaNNaNNaN` renders as nothing at all. The same arithmetic as the
+ * mobile app's `lib/design/palette.ts`, which the design resolver relies on.
+ */
+export function mix(a: string, b: string, amount: number): string {
+  const from = normalizeHex(a);
+  const to = normalizeHex(b);
+  if (!from) return a;
+  if (!to) return from;
+  const t = Math.min(1, Math.max(0, amount));
+  const [ar, ag, ab] = channels(from);
+  const [br, bg, bb] = channels(to);
+  const out = [ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t].map((c) =>
+    Math.round(c).toString(16).padStart(2, '0'),
+  );
+  return `#${out.join('')}`;
+}
+
+/** `#RRGGBB` + alpha → `rgba()`. */
+export function alpha(hex: string, a: number): string {
+  const full = normalizeHex(hex) ?? '#000000';
+  const [r, g, b] = channels(full);
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}

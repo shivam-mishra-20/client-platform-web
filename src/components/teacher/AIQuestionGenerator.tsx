@@ -77,15 +77,6 @@ const DIFFICULTY_OPTIONS = [
   { value: "hard", label: "Hard" },
 ];
 
-// The backend selects the model from server env (NVIDIA primary, Ollama
-// fallback), so this is informational. Kept as a list for forward-compat.
-const MODEL_OPTIONS = [
-  {
-    value: "nvidia/llama-3.3-nemotron-super-49b-v1.5",
-    label: "NVIDIA Nemotron Super 49B (Recommended)",
-    description: "High-quality reasoning model — server-managed, no setup needed",
-  },
-];
 
 interface GeneratedQuestion {
   _id: string;
@@ -116,6 +107,84 @@ type QuestionOption = { text: string; isCorrect: boolean };
 
 interface AIToolsProps {
   onClose?: () => void;
+}
+
+// PDF and image generation run as a background job on the server: a scanned
+// PDF is read page by page with OCR, which can take many minutes. The upload
+// returns a job id at once and this page polls it. The id is also kept in the
+// browser, so a reload mid-run (or mid-review) picks the same job up again.
+const JOB_STORAGE_KEY = "aiGenerator.jobId";
+const JOB_POLL_MS = 3000;
+
+type GenerationJob = {
+  jobId: string;
+  status: "processing" | "completed" | "failed";
+  stage: string;
+  currentPage?: number;
+  totalPages?: number;
+  error?: { code: string; message: string; detail?: string };
+  questions?: GeneratedQuestion[];
+  previewExpired?: boolean;
+};
+
+function readStoredJob(): string | null {
+  try {
+    return window.localStorage.getItem(JOB_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function storeJob(jobId: string | null) {
+  try {
+    if (jobId) window.localStorage.setItem(JOB_STORAGE_KEY, jobId);
+    else window.localStorage.removeItem(JOB_STORAGE_KEY);
+  } catch {
+    // Storage unavailable (private mode): the job still runs; only resume-after-reload is lost.
+  }
+}
+
+function describeJobStage(job: GenerationJob): string {
+  switch (job.stage) {
+    case "queued":
+      return "Waiting to start…";
+    case "reading":
+      return "Reading the file…";
+    case "ocr":
+      return job.currentPage && job.totalPages
+        ? `Reading scanned page ${job.currentPage} of ${job.totalPages}…`
+        : "Reading scanned pages…";
+    case "generating":
+      return "Writing questions…";
+    default:
+      return "Generating Questions...";
+  }
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Why generation failed, kept on screen until the teacher dismisses it or
+// generates again — a scan can fail after ten minutes, when nobody is watching
+// a toast that disappears after four seconds.
+type GenerationFailure = { message: string; code?: string; detail?: string };
+
+const NEXT_STEP: Record<string, string> = {
+  OCR_UNAVAILABLE: "Your file is fine — the text-recognition service is slow or down. Try again in a few minutes.",
+  EMPTY_SOURCE: "Upload a sharper scan or photo, or a PDF whose text can be selected.",
+  INTERRUPTED: "The server restarted while this was running. Upload the file again.",
+  TIMED_OUT: "Try a shorter document, or split it into fewer pages.",
+  GENERATION_FAILED: "The question-writing service failed. Try again later; if it keeps failing, tell your administrator.",
+  TOO_MANY_JOBS: "Wait for one of your running generations to finish, then try again.",
+  BUSY: "Try again in a few minutes.",
+};
+
+function failureFrom(err: unknown, fallback: string): GenerationFailure {
+  const data = (err as { data?: { code?: unknown; error?: unknown } } | null)?.data;
+  return {
+    message: err instanceof Error && err.message ? err.message : fallback,
+    code: typeof data?.code === "string" ? data.code : undefined,
+    detail: typeof data?.error === "string" ? data.error : undefined,
+  };
 }
 
 type SelectOption = { value: string; label: string };
@@ -201,7 +270,6 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
   const [marks, setMarks] = useState("");
   const [questionCount] = useState("10");
   const [difficulty, setDifficulty] = useState("mixed");
-  const [selectedModel, setSelectedModel] = useState("nvidia/llama-3.3-nemotron-super-49b-v1.5");
 
   // Initialize metadata from localStorage on mount
   useEffect(() => {
@@ -217,9 +285,6 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
         if (metadata.section) setSection(metadata.section);
         if (metadata.marks) setMarks(metadata.marks);
         if (metadata.difficulty) setDifficulty(metadata.difficulty);
-        // Only restore a known (NVIDIA) model; ignore stale Gemini values.
-        if (metadata.selectedModel && String(metadata.selectedModel).startsWith("nvidia/"))
-          setSelectedModel(metadata.selectedModel);
       }
     } catch {
       // Silent fail - localStorage might not be available
@@ -240,13 +305,12 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
           section,
           marks,
           difficulty,
-          selectedModel,
         })
       );
     } catch {
       // Silent fail
     }
-  }, [subject, className, topic, board, chapter, section, marks, difficulty, selectedModel]);
+  }, [subject, className, topic, board, chapter, section, marks, difficulty]);
 
   // Manual Add Questions (Text Input mode only, no AI)
   const [manualQuestionText, setManualQuestionText] = useState("");
@@ -297,6 +361,11 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState(false);
+  // Progress of a background generation job, shown on the Generate button.
+  const [jobStage, setJobStage] = useState<string | null>(null);
+  const [generationFailure, setGenerationFailure] = useState<GenerationFailure | null>(null);
+  // Bumped to stop a poll loop (unmount, or a newer job taking over).
+  const pollToken = useRef(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -389,7 +458,6 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
       setSection("");
       setMarks("");
       setDifficulty("mixed");
-      setSelectedModel("nvidia/llama-3.3-nemotron-super-49b-v1.5");
       setManualQuestions([]);
       resetManualComposer();
       try {
@@ -825,10 +893,96 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
     return true;
   };
 
+  // Follow a background generation job until it finishes, then open the
+  // same review modal the synchronous response did.
+  const pollJob = useCallback(async (jobId: string) => {
+    const token = ++pollToken.current;
+    const current = () => pollToken.current === token;
+    setGenerating(true);
+    setJobStage("Generating Questions...");
+    try {
+      while (current()) {
+        let job: GenerationJob;
+        try {
+          const res = (await apiFetch(`/ai/ai-generate/jobs/${jobId}`)) as {
+            data: GenerationJob;
+          };
+          job = res.data;
+        } catch (err: unknown) {
+          if (!current()) return;
+          if ((err as { status?: number }).status === 404) {
+            storeJob(null);
+            setGenerationFailure({ message: "That generation is no longer available. Please generate again." });
+            return;
+          }
+          // A dropped connection or a restarting server: keep following the
+          // job — it reports itself as interrupted if it really stopped.
+          await wait(JOB_POLL_MS * 2);
+          continue;
+        }
+        if (!current()) return;
+
+        if (job.status === "processing") {
+          setJobStage(describeJobStage(job));
+          await wait(JOB_POLL_MS);
+          continue;
+        }
+
+        if (job.status === "failed") {
+          storeJob(null);
+          setGenerationFailure({
+            message: job.error?.message || "Failed to generate questions",
+            code: job.error?.code,
+            detail: job.error?.detail,
+          });
+          return;
+        }
+
+        if (job.previewExpired) {
+          storeJob(null);
+          setGenerationFailure({ message: "These generated questions have expired. Please generate again." });
+          return;
+        }
+        const generated = job.questions || [];
+        setQuestions(generated);
+        setSelectedQuestions(new Set(generated.map((q) => q._id)));
+        setShowPreview(true);
+        setSuccess(`Generated ${generated.length} questions successfully!`);
+        return;
+      }
+    } finally {
+      if (current()) {
+        setGenerating(false);
+        setJobStage(null);
+      }
+    }
+  }, []);
+
+  // Done with a job's questions (saved or closed): free them on the server.
+  const discardJob = useCallback(() => {
+    const jobId = readStoredJob();
+    storeJob(null);
+    if (jobId) {
+      apiFetch(`/ai/ai-generate/jobs/${jobId}`, { method: "DELETE" }).catch(() => {
+        // Already gone, or the server is unreachable — it expires on its own.
+      });
+    }
+  }, []);
+
+  // A job started before a reload (or on another visit) is picked up again.
+  useEffect(() => {
+    const jobId = readStoredJob();
+    if (jobId) void pollJob(jobId);
+    return () => {
+      pollToken.current += 1;
+    };
+  }, [pollJob]);
+
   // Generate Questions
   const handleGenerate = async () => {
     setError(null);
     setSuccess(null);
+    setGenerationFailure(null);
 
     if (!validateForm()) return;
 
@@ -849,7 +1003,6 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
         marks: marks.trim() ? Number(marks) : undefined,
         count: Number(questionCount),
         difficulty,
-        model: selectedModel,
       };
 
       if (inputMode === "text") {
@@ -866,6 +1019,9 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
         Object.entries(baseData).forEach(([key, value]) => {
           if (value !== undefined) formData!.append(key, String(value));
         });
+        // Run as a background job (202 + job id) instead of one long request.
+        formData.append("async", "true");
+        discardJob();
       }
 
       console.log(`[AI Tools] Generating questions via ${endpoint}...`);
@@ -875,9 +1031,15 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
         ...(jsonBody
           ? { body: JSON.stringify(jsonBody) }
           : { body: formData, headers: {} }), // Let browser set multipart headers
-      })) as { success: boolean; data?: { questions: GeneratedQuestion[] } };
+      })) as {
+        success: boolean;
+        data?: { questions?: GeneratedQuestion[]; jobId?: string };
+      };
 
-      if (result.success && result.data?.questions) {
+      if (result.success && result.data?.jobId) {
+        storeJob(result.data.jobId);
+        await pollJob(result.data.jobId);
+      } else if (result.success && result.data?.questions) {
         setQuestions(result.data.questions);
         setSelectedQuestions(new Set(result.data.questions.map((q) => q._id)));
         setShowPreview(true);
@@ -889,9 +1051,7 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
       }
     } catch (err: unknown) {
       console.error("[AI Tools] Generation error:", err);
-      setError(
-        err instanceof Error ? err.message : "Failed to generate questions"
-      );
+      setGenerationFailure(failureFrom(err, "Failed to generate questions"));
     } finally {
       setGenerating(false);
     }
@@ -1018,6 +1178,7 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
         }`
       );
       setShowPreview(false);
+      discardJob();
 
       // Reset form
       setQuestions([]);
@@ -2036,23 +2197,6 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
               )}
             </div>
 
-            {/* AI Model */}
-            <div className="md:col-span-2 lg:col-span-3">
-              {inputMode !== "text" && (
-                <>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">AI Model</label>
-                  <SelectMenu
-                    value={selectedModel}
-                    onChange={setSelectedModel}
-                    placeholder="Select AI Model"
-                    options={MODEL_OPTIONS.map((model) => ({ value: model.value, label: model.label }))}
-                  />
-                  <p className="text-xs text-gray-500 mt-1">
-                    {MODEL_OPTIONS.find((m) => m.value === selectedModel)?.description}
-                  </p>
-                </>
-              )}
-            </div>
           </div>
         </motion.div>
 
@@ -2075,7 +2219,7 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
             {generating ? (
               <span className="flex items-center space-x-3">
                 <ArrowPathIcon className="w-5 h-5 animate-spin" />
-                <span>Generating Questions...</span>
+                <span data-testid="ai-generate-progress">{jobStage || "Generating Questions..."}</span>
               </span>
             ) : uploadingDiagram ? (
               <span className="flex items-center space-x-3">
@@ -2098,13 +2242,49 @@ const AIQuestionGenerator: React.FC<AIToolsProps> = ({ onClose }) => {
             )}
           </button>
         </motion.div>
+        {generationFailure && !generating && (
+          <div
+            role="alert"
+            data-testid="ai-generate-failure"
+            className="mx-auto mt-4 flex max-w-2xl items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4"
+          >
+            <ExclamationTriangleIcon className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600" />
+            <div className="min-w-0 flex-1 text-sm">
+              <p className="font-semibold text-red-900">No questions were generated</p>
+              <p className="mt-1 text-red-800">{generationFailure.message}</p>
+              {generationFailure.code && NEXT_STEP[generationFailure.code] && (
+                <p className="mt-1 text-red-700">{NEXT_STEP[generationFailure.code]}</p>
+              )}
+              {generationFailure.detail && (
+                <p className="mt-2 break-words font-mono text-xs text-red-600/80">Details: {generationFailure.detail}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setGenerationFailure(null)}
+              aria-label="Dismiss"
+              className="rounded p-1 text-red-500 hover:bg-red-100 hover:text-red-700"
+            >
+              <XMarkIcon className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+        {generating && jobStage && (
+          <p className="mt-3 px-4 text-center text-sm text-gray-500">
+            Scanned files can take several minutes. This runs on the server, so you can leave this
+            page and come back — it picks up where it left off.
+          </p>
+        )}
       </div>
 
       {/* Preview Modal - Reuse Smart Import's Preview Modal */}
       {showPreview && (
         <SmartImportPreviewModal
           isOpen={showPreview}
-          onClose={() => setShowPreview(false)}
+          onClose={() => {
+            setShowPreview(false);
+            discardJob();
+          }}
           questions={questions}
           selectedIds={selectedQuestions}
           onToggleSelect={toggleSelect}

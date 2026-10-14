@@ -7,7 +7,7 @@ import {
   XMarkIcon,
   CheckCircleIcon,
 } from "@heroicons/react/24/outline";
-import { apiFetch, API_BASE } from "@/lib/api";
+import { apiFetch, API_BASE, authFetch } from "@/lib/api";
 import ScheduleImportReviewPanel, {
   ScheduleImportEntry,
   ScheduleImportIssue,
@@ -230,10 +230,8 @@ export default function ScheduleImportFlow({
       form.append("image", selectedFile);
       form.append("dateHint", dateHint);
 
-      const token = typeof window !== "undefined" ? localStorage.getItem("accessToken") : null;
-      const res = await fetch(`${API_BASE}/schedule/extract-image`, {
+      const res = await authFetch(`${API_BASE}/schedule/extract-image`, {
         method: "POST",
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         body: form,
       });
       const data = await res.json().catch(() => null);

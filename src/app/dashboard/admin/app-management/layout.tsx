@@ -36,6 +36,7 @@ function organizationUnavailable(pathname: string, platformOwned: boolean): stri
 function legacyUnavailable(pathname: string): string | null {
   if (
     pathname.startsWith(`${APP_MANAGEMENT}/organization`) ||
+    pathname.startsWith(`${APP_MANAGEMENT}/design-studio`) ||
     pathname.startsWith(`${APP_MANAGEMENT}/parent-requests`)
   ) {
     return "Institute settings are part of the organization system and aren't available for this account.";

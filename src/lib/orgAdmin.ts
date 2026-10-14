@@ -12,6 +12,8 @@ import { apiFetch } from './api';
 export interface OrgCapabilities {
   profile: boolean;
   branding: boolean;
+  /** Save and submit app designs (same permission as branding). */
+  design?: boolean;
   registration: boolean;
   configuration: boolean;
   guardians: boolean;
@@ -50,6 +52,16 @@ export interface RegistrationView {
   support: { email: string; phone: string };
   registerMessage: string;
   deploymentOpen: boolean;
+  /**
+   * What an installed app is told RIGHT NOW, computed by the same server
+   * function the app's own request runs. Absent from servers older than it.
+   */
+  inApp?: {
+    open: boolean;
+    reason: 'closed' | 'deployment' | 'not-configured' | 'unknown-application' | null;
+    roles: RegistrationRole[];
+    studentApprovalRequired: boolean;
+  };
 }
 
 export interface ConfigurationView {

@@ -22,6 +22,8 @@ exports.readableOn = readableOn;
 exports.contrastRatio = contrastRatio;
 exports.shade = shade;
 exports.rgbTriplet = rgbTriplet;
+exports.mix = mix;
+exports.alpha = alpha;
 const HEX = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
 /**
  * `#abc` and `abcdef` both accepted; anything else is REJECTED, not guessed.
@@ -95,5 +97,31 @@ function shade(hex, amount) {
 /** `#a3b18a` -> `163 177 138`, for `rgb(var(--x) / 0.1)` alpha compositing. */
 function rgbTriplet(hex) {
     return channels(hex).join(' ');
+}
+/**
+ * Mix `b` into `a`. `amount` is how much of `b`: 0 is `a`, 1 is `b`.
+ *
+ * Invalid input returns `a` unchanged rather than NaN, because a colour token
+ * that is `#NaNNaNNaN` renders as nothing at all. The same arithmetic as the
+ * mobile app's `lib/design/palette.ts`, which the design resolver relies on.
+ */
+function mix(a, b, amount) {
+    const from = normalizeHex(a);
+    const to = normalizeHex(b);
+    if (!from)
+        return a;
+    if (!to)
+        return from;
+    const t = Math.min(1, Math.max(0, amount));
+    const [ar, ag, ab] = channels(from);
+    const [br, bg, bb] = channels(to);
+    const out = [ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t].map((c) => Math.round(c).toString(16).padStart(2, '0'));
+    return `#${out.join('')}`;
+}
+/** `#RRGGBB` + alpha → `rgba()`. */
+function alpha(hex, a) {
+    const full = normalizeHex(hex) ?? '#000000';
+    const [r, g, b] = channels(full);
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
 }
 //# sourceMappingURL=color.js.map

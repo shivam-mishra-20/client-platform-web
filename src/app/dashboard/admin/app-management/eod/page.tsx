@@ -1,6 +1,7 @@
 "use client";
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { apiFetch } from "@/lib/api";
+import { devLog } from "@/lib/devLog";
 import { toast } from "react-hot-toast";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -269,18 +270,17 @@ export default function AdminEODPage() {
       params.append("page", currentPage.toString());
       params.append("limit", "10");
       
-      console.log('[AdminEOD] Fetching with params:', params.toString());
-      console.log('[AdminEOD] Date range:', startDate || 'none', 'to', endDate || 'none');
+      devLog('[AdminEOD] Fetching with params:', params.toString());
+      devLog('[AdminEOD] Date range:', startDate || 'none', 'to', endDate || 'none');
       const res = await apiFetch(`/eod/admin/all?${params.toString()}`) as EODResponse;
-      console.log('[AdminEOD] API Response:', res);
       
       if (res && res.eods) {
-        console.log('[AdminEOD] Found', res.eods.length, 'reports. Total:', res.pagination.total);
+        devLog('[AdminEOD] Found', res.eods.length, 'reports. Total:', res.pagination.total);
         setReports(res.eods);
         setTotalPages(res.pagination.pages);
         setTotal(res.pagination.total);
       } else {
-        console.warn('[AdminEOD] No eods in response:', res);
+        devLog('[AdminEOD] No eods in response');
         setReports([]);
         setTotal(0);
       }

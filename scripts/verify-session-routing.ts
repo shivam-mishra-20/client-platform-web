@@ -353,8 +353,26 @@ async function main() {
   /* ══ 8. Menus and explanations ═════════════════════════════════════════ */
   section('menus and explanations');
   eq('signed out → a single Home entry', roleMenu(null, false).map((m) => m.href), ['/']);
-  check('the teacher menu keeps every tab the legacy navigation had', roleMenu('teacher', true).length === 7);
-  check('the student menu keeps its four tabs', roleMenu('student', true).length === 4);
+  // Teacher: the legacy navigation's seven tabs, plus the class-wise Question
+  // Bank (2026-10), which had no menu entry and was reachable only by URL.
+  check('the teacher menu keeps every legacy tab and adds the Question Bank', roleMenu('teacher', true).length === 8);
+  check(
+    'the teacher menu reaches the Question Bank',
+    roleMenu('teacher', true).some((m) => m.href === '/dashboard/teacher?tab=bank'),
+  );
+  // Student (2026-10): the "Practice — coming soon" placeholder is gone, and the
+  // real Timetable and Attendance pages are reachable.
+  eq(
+    'the student menu: exams, progress, results, timetable, attendance',
+    roleMenu('student', true).map((m) => m.href),
+    [
+      '/dashboard/student?tab=exams',
+      '/dashboard/student?tab=progress',
+      '/dashboard/student?tab=results',
+      '/dashboard/student/schedule',
+      '/dashboard/student/attendance',
+    ],
+  );
   eq('a parent has one destination', roleMenu('parent', true).map((m) => m.href), ['/dashboard/parent']);
   eq('LEARNER_SCOPE → learner explanation', unavailableReasonFor('LEARNER_SCOPE'), 'learner');
   eq('TENANT_REQUIRED → not linked to an institute', unavailableReasonFor('TENANT_REQUIRED'), 'unattached');

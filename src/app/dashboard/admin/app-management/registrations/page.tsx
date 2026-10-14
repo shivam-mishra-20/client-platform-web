@@ -1,12 +1,60 @@
 "use client";
 import React, { useEffect, useState, useCallback } from "react";
+import Link from "next/link";
 import { apiFetch } from "@/lib/api";
+import { orgAdmin, type RegistrationView } from "@/lib/orgAdmin";
 import Protected from "@/components/Protected";
 import DashboardHeader from "@/components/ui/dashboard-header";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { InlineLoader } from "@/components/ElegantLoader";
 import ParentRequests from "@/components/admin/ParentRequests";
+import AppSignups from "@/components/admin/AppSignups";
+
+const SETTINGS_HREF = "/dashboard/admin/app-management/organization?tab=registration";
+
+/**
+ * What this institute's app does with a new sign-up, said where the admin is
+ * looking for one. Under "Open" a student is active at once and never reaches
+ * the queue below — the page says so instead of only "All caught up".
+ */
+function PolicyNote({ view }: { view: RegistrationView | null }) {
+  const live = view?.inApp;
+  if (!view || !live) return null;
+  if (live.open && !live.studentApprovalRequired) {
+    return (
+      <div className="mt-6 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+        <strong>Students are approved automatically in your app.</strong> A student who registers can sign in straight
+        away, so they never wait in this queue — they appear under <em>Signed up in the app</em> below and in Users.
+        Teachers still wait here for approval. To review every student first, choose <em>Open, with approval</em> in{" "}
+        <Link href={SETTINGS_HREF} className="underline">
+          Registration settings
+        </Link>
+        .
+      </div>
+    );
+  }
+  if (!live.open) {
+    const why =
+      live.reason === "closed"
+        ? "your app is set to By invitation only"
+        : live.reason === "deployment"
+          ? "public sign-up is switched off on the platform server"
+          : live.reason === "not-configured"
+            ? "registration storage for your app has not been set up yet"
+            : "your organization is not active yet";
+    return (
+      <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        <strong>Your app is not taking new registrations right now</strong> — {why}. See{" "}
+        <Link href={SETTINGS_HREF} className="underline">
+          Registration settings
+        </Link>
+        .
+      </div>
+    );
+  }
+  return null;
+}
 
 interface PendingUser {
   _id: string;
@@ -24,6 +72,11 @@ interface PendingUser {
 export default function PendingRegistrationsPage() {
   const [users, setUsers] = useState<PendingUser[]>([]);
   const [loading, setLoading] = useState(true);
+  /** Set when the queue could not be loaded — never shown as "All caught up". */
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [policy, setPolicy] = useState<RegistrationView | null>(null);
+  /** Bumped after a decision so the sign-ups list shows the new status. */
+  const [signupsKey, setSignupsKey] = useState(0);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   
   // Approval modal state
@@ -34,11 +87,17 @@ export default function PendingRegistrationsPage() {
 
   const loadPendingUsers = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await apiFetch("/users/pending") as PendingUser[];
-      setUsers(data || []);
+      setUsers(Array.isArray(data) ? data : []);
     } catch (err) {
-      toast.error("Failed to load pending registrations");
+      const e = err as { status?: number; message?: string };
+      setLoadError(
+        e.status === 403
+          ? "Your role cannot review registrations."
+          : e.message || "Pending registrations could not be loaded.",
+      );
       console.error(err);
     } finally {
       setLoading(false);
@@ -47,6 +106,9 @@ export default function PendingRegistrationsPage() {
 
   useEffect(() => {
     loadPendingUsers();
+    // What the app does with a sign-up. Optional: a role that cannot read
+    // registration settings simply does not see the note.
+    orgAdmin.registration().then(setPolicy).catch(() => setPolicy(null));
   }, [loadPendingUsers]);
 
   const handleApprove = async () => {
@@ -64,6 +126,7 @@ export default function PendingRegistrationsPage() {
       toast.success(`${approvalModal.user.name} approved successfully`);
       setUsers(users.filter((u) => u._id !== approvalModal.user?._id));
       setApprovalModal({ user: null, empCode: "" });
+      setSignupsKey((k) => k + 1);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Approval failed";
       toast.error(message);
@@ -80,6 +143,7 @@ export default function PendingRegistrationsPage() {
       await apiFetch(`/users/${user._id}/reject`, { method: "PUT" });
       toast.success(`${user.name} registration rejected`);
       setUsers(users.filter((u) => u._id !== user._id));
+      setSignupsKey((k) => k + 1);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Rejection failed";
       toast.error(message);
@@ -116,11 +180,24 @@ export default function PendingRegistrationsPage() {
           ]}
         />
 
+        <PolicyNote view={policy} />
+
         <div className="mt-6">
           {loading ? (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-8 text-center">
               <InlineLoader />
               <span className="ml-3 text-slate-600">Loading pending registrations...</span>
+            </div>
+          ) : loadError ? (
+            <div className="bg-white rounded-xl border border-red-200 shadow-sm p-8 text-center">
+              <h3 className="text-lg font-medium text-slate-900">Couldn&apos;t load pending registrations</h3>
+              <p className="text-slate-500 mt-2">{loadError}</p>
+              <button
+                onClick={() => void loadPendingUsers()}
+                className="mt-4 px-4 py-2 border border-slate-300 text-slate-700 font-medium rounded-lg hover:bg-slate-50"
+              >
+                Try again
+              </button>
             </div>
           ) : users.length === 0 ? (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-12 text-center">
@@ -231,6 +308,8 @@ export default function PendingRegistrationsPage() {
             </div>
           )}
         </div>
+
+        <AppSignups refreshKey={signupsKey} />
 
         <ParentRequests />
 
