@@ -34,6 +34,7 @@ import {
 import {
   DEFAULT_BRAND,
   brandTokens,
+  inkOn,
   luminance,
   normalizeHex,
   readableOn,

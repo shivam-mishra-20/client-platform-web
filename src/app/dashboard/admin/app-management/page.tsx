@@ -9,6 +9,7 @@ import { useTenant } from "@/lib/tenant/context";
 import { visible } from "@/lib/tenant/access";
 import { gateForHref } from "@/lib/tenant/registry";
 import { useSession } from "@/lib/useSession";
+import OrganizationDashboard from "@/components/admin/app-management/OrganizationDashboard";
 
 // Quick Action Card
 const QuickAction = ({ 
@@ -232,7 +233,32 @@ const ORGANIZATION_QUICK_ACTIONS = [
   },
 ];
 
+/**
+ * An organization's administrator gets their institute's dashboard; a legacy
+ * session keeps the App Management home it has always had, unchanged.
+ */
 export default function AppManagementPage() {
+  const session = useSession();
+  if (!session.ready) {
+    return (
+      <Protected requiredRole="admin">
+        <main className="p-4 sm:p-6 lg:p-8" aria-busy="true">
+          <div className="h-40 animate-pulse rounded-3xl bg-white/70" />
+        </main>
+      </Protected>
+    );
+  }
+  if (session.source === "console") {
+    return (
+      <Protected requiredRole="admin">
+        <OrganizationDashboard />
+      </Protected>
+    );
+  }
+  return <LegacyAppManagementPage />;
+}
+
+function LegacyAppManagementPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [counts, setCounts] = useState<{

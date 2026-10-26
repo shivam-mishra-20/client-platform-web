@@ -39,6 +39,15 @@
   --brand-on-secondary: #ffffff;
   --brand-accent: #0F172A;
   --brand-on-accent: #ffffff;
+  /* Derived (lib/tenant/branding.ts brandTokens): the brand as legible text,
+     and tints for surfaces. Defaults are the neutral palette's. */
+  --brand-ink: #4F46E5;
+  --brand-soft: #EAE9FC;
+  --brand-tint: #F6F6FE;
+  --brand-border: #B9B5F5;
+  --brand-secondary-rgb: 14 165 233;
+  --brand-secondary-ink: #0A74A3;
+  --brand-secondary-soft: #E2F4FC;
 }
 
 /* Brand-token utilities. Additive: nothing below repaints an existing class. */
@@ -49,6 +58,27 @@
 .text-brand-accent { color: var(--brand-accent); }
 .border-brand { border-color: var(--brand-primary); }
 .ring-brand:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
+
+/* Brand surfaces for the organization admin (App Management). Text uses
+   --brand-ink, never the raw primary, so a light primary stays readable. */
+.text-brand-ink { color: var(--brand-ink); }
+.bg-brand-soft { background-color: var(--brand-soft); }
+.bg-brand-tint { background-color: var(--brand-tint); }
+.border-brand-soft { border-color: var(--brand-border); }
+.text-brand-secondary-ink { color: var(--brand-secondary-ink); }
+.bg-brand-secondary-soft { background-color: var(--brand-secondary-soft); }
+.bg-brand-gradient { background-image: linear-gradient(135deg, var(--brand-primary), var(--brand-secondary)); }
+.btn-brand {
+  background-color: var(--brand-primary);
+  color: var(--brand-on-primary);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.btn-brand:hover:not(:disabled) { background-color: var(--brand-primary-hover); }
+.btn-brand:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
+.field-brand:focus { border-color: var(--brand-primary); box-shadow: 0 0 0 3px rgb(var(--brand-primary-rgb) / 0.18); outline: none; }
+.accent-brand { accent-color: var(--brand-primary); }
+.link-brand { color: var(--brand-ink); text-underline-offset: 2px; }
+.link-brand:hover { text-decoration: underline; }
 
 body {
   background: var(--background);

@@ -190,6 +190,9 @@ export const APP_MANAGEMENT_GATES: NavGate[] = [
   { href: "/dashboard/admin/app-management/ai-guidance", module: "ai", anyPermission: ["org.settings"] },
 
   { href: "/dashboard/admin/app-management/organization", anyPermission: ["org.read"] },
+  // Reading the plan needs org.read; ordering, trials and cancelling need
+  // org.settings, which the server checks per call.
+  { href: "/dashboard/admin/app-management/subscription", anyPermission: ["org.read"] },
   // Reading the studio needs org.read; saving and submitting need org.branding,
   // which the server checks per call (capabilities() tells the page).
   { href: "/dashboard/admin/app-management/design-studio", anyPermission: ["org.read"] },

@@ -9,7 +9,7 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { orgAdmin, type ConfigurationView } from "@/lib/orgAdmin";
-import { Field, Notice, Panel, PrimaryButton, QuietButton, errorText, inputClass } from "./ui";
+import { Field, Notice, Panel, QuietButton, SaveBar, SectionSkeleton, errorText, inputClass } from "./ui";
 
 type Level = { key: string; label: string };
 type Room = { name: string; capacity: number };
@@ -27,56 +27,77 @@ export default function AcademicTab({ editable }: { editable: boolean }) {
   const [defaults, setDefaults] = useState<ConfigurationView["configuration"]["usingDefaults"] | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"config" | "policy" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [savedConfig, setSavedConfig] = useState("");
+  const [savedPolicy, setSavedPolicy] = useState("");
 
   useEffect(() => {
     orgAdmin
       .configuration()
       .then(({ configuration, policy }) => {
-        setLevels(configuration.classLevels.map((c) => ({ key: c.key, label: c.label })));
-        setSubjects(subjectNames(configuration.subjects));
-        setRooms(configuration.rooms.map((r) => ({ name: r.name, capacity: r.capacity })));
+        const l = configuration.classLevels.map((c) => ({ key: c.key, label: c.label }));
+        const sj = subjectNames(configuration.subjects);
+        const r = configuration.rooms.map((x) => ({ name: x.name, capacity: x.capacity }));
+        const m = { ...policy.exam.markingScheme };
+        const pp: number | "" = typeof policy.grading?.passPercentage === "number" ? policy.grading.passPercentage : "";
+        setLevels(l);
+        setSubjects(sj);
+        setRooms(r);
         setDefaults(configuration.usingDefaults);
-        setMarking({ ...policy.exam.markingScheme });
-        setPass(typeof policy.grading?.passPercentage === "number" ? policy.grading.passPercentage : "");
+        setMarking(m);
+        setPass(pp);
+        setSavedConfig(JSON.stringify({ levels: l, subjects: sj, rooms: r }));
+        setSavedPolicy(JSON.stringify({ marking: m, pass: pp }));
         setLoaded(true);
       })
       .catch((e) => setError(errorText(e)));
   }, []);
 
   if (error) return <Notice tone="error">{error}</Notice>;
-  if (!loaded) return <p className="text-sm text-slate-500">Loading…</p>;
+  if (!loaded) return <SectionSkeleton rows={4} />;
 
-  const saveConfig = async () => {
-    setBusy("config");
+  const configNow = JSON.stringify({ levels, subjects, rooms });
+  const policyNow = JSON.stringify({ marking, pass: passPercentage });
+  const configDirty = configNow !== savedConfig;
+  const policyDirty = policyNow !== savedPolicy;
+
+  /** Save whichever of the two changed — one button for the whole page. */
+  const save = async () => {
+    setBusy(true);
     try {
-      const { applied } = await orgAdmin.saveConfiguration({
-        classLevels: levels.filter((l) => l.label.trim()).map((l) => ({ key: (l.key || l.label).trim(), label: l.label.trim() })),
-        subjects: subjects.filter((s) => s.trim()).map((name) => ({ name: name.trim() })),
-        rooms: rooms.filter((r) => r.name.trim()),
-      });
-      setDefaults({ classLevels: false, subjects: false, rooms: false });
-      toast.success(`Saved ${applied.classLevels ?? 0} classes, ${applied.subjects ?? 0} subjects, ${applied.rooms ?? 0} rooms`);
+      if (configDirty) {
+        const { applied } = await orgAdmin.saveConfiguration({
+          classLevels: levels.filter((l) => l.label.trim()).map((l) => ({ key: (l.key || l.label).trim(), label: l.label.trim() })),
+          subjects: subjects.filter((s) => s.trim()).map((name) => ({ name: name.trim() })),
+          rooms: rooms.filter((r) => r.name.trim()),
+        });
+        setDefaults({ classLevels: false, subjects: false, rooms: false });
+        setSavedConfig(configNow);
+        toast.success(`Saved ${applied.classLevels ?? 0} classes, ${applied.subjects ?? 0} subjects, ${applied.rooms ?? 0} rooms`);
+      }
+      if (policyDirty) {
+        await orgAdmin.savePolicy({
+          exam: { markingScheme: marking },
+          ...(passPercentage === "" ? {} : { grading: { passPercentage } }),
+        });
+        setSavedPolicy(policyNow);
+        toast.success("Exam marking saved");
+      }
     } catch (e) {
       toast.error(errorText(e));
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
-  const savePolicy = async () => {
-    setBusy("policy");
-    try {
-      await orgAdmin.savePolicy({
-        exam: { markingScheme: marking },
-        ...(passPercentage === "" ? {} : { grading: { passPercentage } }),
-      });
-      toast.success("Exam policy saved");
-    } catch (e) {
-      toast.error(errorText(e));
-    } finally {
-      setBusy(null);
-    }
+  const discard = () => {
+    const c = JSON.parse(savedConfig) as { levels: Level[]; subjects: string[]; rooms: Room[] };
+    const p = JSON.parse(savedPolicy) as { marking: typeof marking; pass: number | "" };
+    setLevels(c.levels);
+    setSubjects(c.subjects);
+    setRooms(c.rooms);
+    setMarking(p.marking);
+    setPass(p.pass);
   };
 
   return (
@@ -88,8 +109,11 @@ export default function AcademicTab({ editable }: { editable: boolean }) {
 
       <Panel
         title="Class levels"
-        description={defaults?.classLevels ? "Using the platform defaults until you save your own." : undefined}
-        action={editable ? <PrimaryButton busy={busy === "config"} onClick={saveConfig}>Save classes, subjects & rooms</PrimaryButton> : null}
+        description={
+          defaults?.classLevels
+            ? "Using the platform defaults until you save your own. The label is what people see; the key is the short code stored on records."
+            : "The label is what people see (Class 11); the key is the short code stored on records (11)."
+        }
       >
         <div className="space-y-2">
           {levels.map((l, i) => (
@@ -132,11 +156,7 @@ export default function AcademicTab({ editable }: { editable: boolean }) {
         </div>
       </Panel>
 
-      <Panel
-        title="Exam marking"
-        description="The default for new exams. An exam can still set its own."
-        action={editable ? <PrimaryButton busy={busy === "policy"} onClick={savePolicy}>Save exam policy</PrimaryButton> : null}
-      >
+      <Panel title="Exam marking" description="The default for new exams. An exam can still set its own. Use negative numbers for negative marking.">
         <div className="grid gap-4 sm:grid-cols-4">
           {(["correct", "incorrect", "unattempted"] as const).map((k) => (
             <Field key={k} label={k === "correct" ? "Correct answer" : k === "incorrect" ? "Wrong answer" : "Not attempted"}>
@@ -148,6 +168,11 @@ export default function AcademicTab({ editable }: { editable: boolean }) {
           </Field>
         </div>
       </Panel>
+
+      {!editable ? <Notice>Your role can view the academic setup but not change it.</Notice> : null}
+      {editable ? (
+        <SaveBar dirty={configDirty || policyDirty} busy={busy} onSave={() => void save()} onDiscard={discard} label="Save academic setup" />
+      ) : null}
     </div>
   );
 }

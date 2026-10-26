@@ -41,10 +41,27 @@ export const DEFAULT_BRAND = {
 // output differs, because this writes CSS custom properties and the mobile
 // client builds a theme object.
 export { normalizeHex, luminance, readableOn, shade } from '@platform/client-core';
-import { normalizeHex, readableOn, shade, rgbTriplet } from '@platform/client-core';
+import { normalizeHex, readableOn, shade, rgbTriplet, contrastRatio } from '@platform/client-core';
 
 export interface BrandTokens {
   [cssVariable: string]: string;
+}
+
+/**
+ * The brand colour as TEXT on a light surface: the colour itself when it is
+ * legible there, otherwise the same hue darkened until it is (WCAG AA, 4.5:1).
+ *
+ * An institute's primary is chosen for buttons and logos, not for 14px text on
+ * a pale tint. A yellow or lime primary used directly as link or active-menu
+ * text all but disappears; its darkened form keeps the institute's hue and is
+ * readable. Exported so a test can assert the guarantee without a DOM.
+ */
+export function inkOn(color: string, surface = '#ffffff', target = 4.5): string {
+  for (let step = 0; step <= 18; step++) {
+    const candidate = step === 0 ? color : shade(color, -step * 0.05);
+    if (contrastRatio(candidate, surface) >= target) return candidate;
+  }
+  return '#111111';
 }
 
 /**
@@ -59,18 +76,31 @@ export function brandTokens(
   const primary = normalizeHex(branding?.primaryColor) ?? defaults.primary;
   const accent = normalizeHex(branding?.accentColor) ?? defaults.accent;
   const secondary = normalizeHex(branding?.secondaryColor) ?? defaults.cta;
+  const soft = shade(primary, 0.88);
+  const secondarySoft = shade(secondary, 0.88);
 
   return {
     '--brand-primary': primary,
     '--brand-primary-rgb': rgbTriplet(primary),
     '--brand-primary-hover': shade(primary, -0.15),
-    '--brand-primary-soft': shade(primary, 0.85),
+    '--brand-primary-soft': soft,
     '--brand-on-primary': readableOn(primary),
+    // Derived, so every institute's colours stay legible whatever they are:
+    //   ink     the primary as text on white AND on its own soft tint
+    //   soft    a pale tint for selected rows, chips and icon tiles
+    //   tint    the faintest wash, for the page canvas
+    //   border  a tinted hairline for selected cards
+    '--brand-ink': inkOn(primary, soft),
+    '--brand-soft': soft,
+    '--brand-tint': shade(primary, 0.95),
+    '--brand-border': shade(primary, 0.6),
 
     '--brand-secondary': secondary,
     '--brand-secondary-rgb': rgbTriplet(secondary),
     '--brand-secondary-hover': shade(secondary, -0.15),
     '--brand-on-secondary': readableOn(secondary),
+    '--brand-secondary-ink': inkOn(secondary, secondarySoft),
+    '--brand-secondary-soft': secondarySoft,
 
     '--brand-accent': accent,
     '--brand-accent-rgb': rgbTriplet(accent),

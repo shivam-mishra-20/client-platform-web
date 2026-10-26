@@ -78,14 +78,176 @@ export interface ConfigurationView {
   };
 }
 
+export interface UsageRow {
+  label: string;
+  used: number | null;
+  limit: number | null;
+  enforced: boolean;
+  metered: boolean;
+  over: boolean;
+}
+
+export interface BillingSummary {
+  platformOwned: boolean;
+  managed: boolean;
+  plan: { key: string | null; name: string | null; version: number | null } | null;
+  status: string | null;
+  billingInterval: string | null;
+  trialEndsAt: string | null;
+  periodStart: string | null;
+  periodEnd: string | null;
+  graceEndsAt: string | null;
+  cancelledAt?: string | null;
+  /** The institute chose to stop when the current trial or paid period ends. */
+  cancelAtPeriodEnd?: boolean;
+  cancellationRequestedAt?: string | null;
+  nextTransitionAt: string | null;
+  payments: {
+    id: string;
+    reference: string;
+    method: string;
+    status: 'confirmed' | 'failed';
+    amount: number;
+    currency: string;
+    receivedAt: string;
+    periodStart: string | null;
+    periodEnd: string | null;
+    failureReason: string | null;
+  }[];
+}
+
 export interface PlanView {
   status: string;
   writable: boolean;
   limits: Record<string, number>;
   modules: { key: string; name: string; tier: string; description: string; enabled: boolean }[];
   subscription: { plan: string | null; status: string | null; currentPeriodEnd: string | null; trialEndsAt: string | null } | null;
-  usage: { tracked: boolean };
+  /** The full view: plan and version, dates, grace end, payments. Absent from older servers. */
+  billing?: BillingSummary;
+  limitKeys?: Record<string, { label: string; unit: string; enforced: boolean }>;
+  limitsEnforced?: boolean;
+  usage: { tracked: boolean; resources?: Record<string, UsageRow> };
   managedBy: 'platform';
+}
+
+/** A plan an institute could move to — the public catalogue. */
+export interface CataloguePlan {
+  key: string;
+  name: string;
+  description: string | null;
+  selfServe: boolean;
+  customPricing: boolean;
+  price: { monthly?: number; annual?: number; setupFee?: number; currency: string };
+  trialDays: number;
+  limits: Record<string, number>;
+  modules: { key: string; name: string }[];
+  current: boolean;
+}
+
+export interface OrgBillingDetails {
+  name?: string;
+  legalName?: string;
+  address?: string;
+  city?: string;
+  pincode?: string;
+  stateCode?: string;
+  gstin?: string;
+  email?: string;
+  phone?: string;
+}
+
+export interface OrgInvoice {
+  id: string;
+  status: 'issued' | 'paid' | 'void';
+  number?: string;
+  periodStart?: string;
+  periodEnd?: string;
+  lines: { description: string; quantity: number; amountMinor: number }[];
+  subtotalMinor: number;
+  tax: { regime: 'none' | 'gst'; totalMinor: number };
+  totalMinor: number;
+  balanceMinor: number;
+  overdue: boolean;
+  taxInvoice: boolean;
+  issuedAt?: string;
+  dueAt?: string;
+  paidAt?: string;
+  voidReason?: string;
+  paymentInstructions?: string;
+}
+
+export interface SubscriptionRequest {
+  _id: string;
+  kind: 'renewal' | 'upgrade' | 'downgrade' | 'cancellation';
+  planKey?: string;
+  billingInterval?: string;
+  message?: string;
+  status: 'open' | 'resolved' | 'declined';
+  resolution?: string;
+  resolvedAt?: string;
+  createdAt: string;
+}
+
+/** An institute's own unpaid order: an invoice for a plan, applied when it is paid. */
+export interface SelfServeOrder {
+  id: string;
+  status: 'draft' | 'issued';
+  kind: 'new' | 'renewal' | 'upgrade' | 'downgrade' | null;
+  planKey: string | null;
+  billingInterval: string | null;
+  number: string | null;
+  totalMinor: number;
+  periodStart: string | null;
+  periodEnd: string | null;
+  dueAt: string | null;
+  overdue: boolean;
+  paymentInstructions: string | null;
+  /** The platform already switched the plan on; the invoice is still to be paid. */
+  planApplied?: boolean;
+  createdAt: string;
+}
+
+/** What the institute can do about its subscription right now — decided by the server. */
+export interface SelfServeState {
+  platformOwned: boolean;
+  managed: boolean;
+  status: string | null;
+  trialUsed: boolean;
+  openOrder: SelfServeOrder | null;
+  /** The platform declined the institute's last order, and why (hidden once a new order is placed). */
+  lastDecline?: { at: string; reason: string | null; planKey: string | null } | null;
+  autoInvoice: boolean;
+  billingDetailsRequired: boolean;
+  actions: {
+    startTrial: boolean;
+    switchTrialPlan: boolean;
+    order: boolean;
+    cancelAtPeriodEnd: boolean;
+    cancelNow: boolean;
+    resume: boolean;
+    withdrawOrder: boolean;
+  };
+}
+
+export interface OrgOverview {
+  organization: { id: string; name: string; slug: string; status: string; createdAt?: string };
+  counts: {
+    users: number;
+    pendingRegistrations: number;
+    students?: number | null;
+    teachers?: number | null;
+    admins?: number | null;
+    parents?: number | null;
+    pendingParentLinks?: number | null;
+    exams?: number | null;
+  };
+  setup?: {
+    profile: { filled: number; total: number };
+    branding: { logo: boolean; colors: boolean; appName: boolean };
+    academic: { customized: boolean; classLevels: number; subjects: number; rooms: number } | null;
+    registrationPolicy: RegistrationPolicy;
+    lastAppBuild: { number: number | null; at: string | null } | null;
+  };
 }
 
 export interface AuditItem {
@@ -109,11 +271,7 @@ const json = (body: unknown) => ({ body: JSON.stringify(body) });
 
 export const orgAdmin = {
   capabilities: () => apiFetch('/org-admin/capabilities') as Promise<OrgCapabilities>,
-  overview: () =>
-    apiFetch('/org-admin/overview') as Promise<{
-      organization: { id: string; name: string; slug: string; status: string; createdAt?: string };
-      counts: { users: number; pendingRegistrations: number };
-    }>,
+  overview: () => apiFetch('/org-admin/overview') as Promise<OrgOverview>,
   profile: () => apiFetch('/org-admin/profile') as Promise<OrgProfile>,
   saveProfile: (body: Partial<OrgProfile>) =>
     apiFetch('/org-admin/profile', { method: 'PUT', ...json(body) }) as Promise<OrgProfile>,
@@ -141,6 +299,54 @@ export const orgAdmin = {
   savePolicy: (body: Record<string, unknown>) =>
     apiFetch('/org-admin/policy', { method: 'PUT', ...json(body) }) as Promise<{ policy: ConfigurationView['policy'] }>,
   plan: () => apiFetch('/org-admin/plan') as Promise<PlanView>,
+  // ── Subscription and billing ─────────────────────────────────────────────
+  // What moves no money happens at once (a trial, a switch during the trial,
+  // cancelling at period end). Buying is an ORDER — an invoice — and the plan
+  // changes only when the platform confirms its payment. Nothing here records
+  // a payment or marks an invoice paid. These stay open while the
+  // subscription is read-only, because renewing is how an institute gets out
+  // of that state.
+  subscription: () => apiFetch('/org-admin/subscription') as Promise<SelfServeState>,
+  startTrial: (planKey: string) =>
+    apiFetch('/org-admin/subscription/trial', { method: 'POST', ...json({ planKey }) }) as Promise<{ subscription: BillingSummary }>,
+  switchTrialPlan: (planKey: string) =>
+    apiFetch('/org-admin/subscription/switch-plan', { method: 'POST', ...json({ planKey }) }) as Promise<{ subscription: BillingSummary }>,
+  placeOrder: (body: { planKey: string; billingInterval: 'monthly' | 'annual' }) =>
+    apiFetch('/org-admin/subscription/orders', { method: 'POST', ...json(body) }) as Promise<{
+      order: SelfServeOrder;
+      kind: SelfServeOrder['kind'];
+      issued: boolean;
+    }>,
+  withdrawOrder: (id: string) =>
+    apiFetch(`/org-admin/subscription/orders/${encodeURIComponent(id)}/withdraw`, { method: 'POST' }) as Promise<{ withdrawn: boolean }>,
+  cancelSubscription: (reason?: string) =>
+    apiFetch('/org-admin/subscription/cancel', { method: 'POST', ...json({ reason }) }) as Promise<{
+      when: 'period-end' | 'now';
+      endsAt?: string | null;
+      subscription: BillingSummary;
+    }>,
+  resumeSubscription: () =>
+    apiFetch('/org-admin/subscription/resume', { method: 'POST' }) as Promise<{ changed: boolean; subscription: BillingSummary }>,
+  plans: () =>
+    apiFetch('/org-admin/plans') as Promise<{
+      plans: CataloguePlan[];
+      current: { key: string | null; name: string | null; version: number | null } | null;
+      limitKeys: Record<string, { label: string; unit: string; enforced: boolean }>;
+    }>,
+  billingDetails: () =>
+    apiFetch('/org-admin/billing/details') as Promise<{ billing: OrgBillingDetails; stateCodes: Record<string, string> }>,
+  saveBillingDetails: (body: OrgBillingDetails) =>
+    apiFetch('/org-admin/billing/details', { method: 'PUT', ...json(body) }) as Promise<{ billing: OrgBillingDetails }>,
+  invoices: () => apiFetch('/org-admin/billing/invoices') as Promise<{ invoices: OrgInvoice[] }>,
+  /** Path of an invoice document, for authFetch (it needs the session). */
+  invoiceDocumentPath: (id: string, format: 'html' | 'pdf') =>
+    `/org-admin/billing/invoices/${encodeURIComponent(id)}/document?format=${format}`,
+  requests: () => apiFetch('/org-admin/subscription/requests') as Promise<{ requests: SubscriptionRequest[] }>,
+  createRequest: (body: { kind: SubscriptionRequest['kind']; planKey?: string; billingInterval?: string; message?: string }) =>
+    apiFetch('/org-admin/subscription/requests', { method: 'POST', ...json(body) }) as Promise<{
+      request: SubscriptionRequest;
+      duplicate: boolean;
+    }>,
   audit: (source: 'tenant' | 'platform', skip = 0) =>
     apiFetch(`/org-admin/audit?source=${source}&skip=${skip}&limit=50`) as Promise<{ items: AuditItem[]; total?: number }>,
   invite: (body: { name: string; email: string; role: 'admin' | 'teacher' | 'student'; empCode?: string; classLevel?: string; batch?: string }) =>

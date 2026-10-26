@@ -100,7 +100,8 @@ const ORGANIZATION_MENU: MenuSection[] = [
   {
     category: "Institute",
     items: [
-      { name: "Organization", href: "/dashboard/admin/app-management/organization", icon: "CogIcon" },
+      { name: "Organization settings", href: "/dashboard/admin/app-management/organization", icon: "CogIcon" },
+      { name: "Subscription & billing", href: "/dashboard/admin/app-management/subscription", icon: "CreditCardIcon" },
       { name: "Design Studio", href: "/dashboard/admin/app-management/design-studio", icon: "SwatchIcon" },
       { name: "Parent requests", href: "/dashboard/admin/app-management/parent-requests", icon: "ShieldCheckIcon" },
     ],
@@ -223,8 +224,13 @@ export default function AppSidebar({ onClose }: AppSidebarProps) {
     return initials || "AM";
   }, [tenant.organizationName]);
 
+  // The institute's own colours for the selected entry: its soft tint behind,
+  // its contrast-safe ink for the text, so a light brand colour stays legible.
   const activeStyle = (active: boolean): React.CSSProperties | undefined =>
-    isOrganization && active ? { background: "var(--brand-primary-soft)", color: "var(--brand-primary)" } : undefined;
+    isOrganization && active ? { background: "var(--brand-soft)", color: "var(--brand-ink)" } : undefined;
+  // A section's own pages count as "here" too (e.g. /organization?tab=…).
+  const isActiveHref = (href: string) =>
+    pathname === href || (isOrganization && href !== "/dashboard/admin/app-management" && Boolean(pathname?.startsWith(`${href}/`)));
 
   return (
     <motion.div
@@ -235,7 +241,8 @@ export default function AppSidebar({ onClose }: AppSidebarProps) {
       data-experience={isOrganization ? "organization" : "legacy"}
     >
       {/* Header */}
-      <div className="p-5 border-b border-slate-100">
+      <div className="relative p-5 border-b border-slate-100">
+        {isOrganization ? <span aria-hidden="true" className="bg-brand-gradient absolute inset-x-0 top-0 h-1" /> : null}
         <div className="flex items-center justify-between">
           {isOrganization ? (
             <div className="flex min-w-0 items-center gap-3">
@@ -308,7 +315,7 @@ export default function AppSidebar({ onClose }: AppSidebarProps) {
             </p>
             <ul className="space-y-1">
               {section.items.map((item) => {
-                const isActive = pathname === item.href;
+                const isActive = isActiveHref(item.href);
                 const tone = isActive
                   ? isOrganization
                     ? ""
@@ -316,17 +323,24 @@ export default function AppSidebar({ onClose }: AppSidebarProps) {
                   : "text-slate-600 hover:bg-slate-50 hover:text-slate-900";
                 return (
                   <li key={item.name}>
-                    <Link href={item.href} onClick={onClose}>
+                    <Link href={item.href} onClick={onClose} aria-current={isActive ? "page" : undefined} className="block rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary)]">
                       <motion.span
                         whileHover={{ x: 4 }}
                         whileTap={{ scale: 0.98 }}
                         style={activeStyle(isActive)}
-                        className={"relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 " + tone}
+                        className={"relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 " + tone + (isOrganization && isActive ? " font-semibold" : "")}
                       >
                         {isActive && !isOrganization && (
                           <motion.div
                             layoutId="activeIndicator"
                             className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-gradient-to-b from-emerald-500 to-teal-500 rounded-full"
+                          />
+                        )}
+                        {isActive && isOrganization && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-1/2 -translate-y-1/2 h-6 w-1 rounded-r-full"
+                            style={{ background: "linear-gradient(to bottom, var(--brand-primary), var(--brand-secondary))" }}
                           />
                         )}
                         <Icon

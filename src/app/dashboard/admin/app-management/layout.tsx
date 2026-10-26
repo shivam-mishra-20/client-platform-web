@@ -36,6 +36,7 @@ function organizationUnavailable(pathname: string, platformOwned: boolean): stri
 function legacyUnavailable(pathname: string): string | null {
   if (
     pathname.startsWith(`${APP_MANAGEMENT}/organization`) ||
+    pathname.startsWith(`${APP_MANAGEMENT}/subscription`) ||
     pathname.startsWith(`${APP_MANAGEMENT}/design-studio`) ||
     pathname.startsWith(`${APP_MANAGEMENT}/parent-requests`)
   ) {
@@ -65,7 +66,12 @@ export default function AppManagementLayout({
       : legacyUnavailable(pathname);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-slate-100">
+    <div
+      className={isOrganization ? "min-h-screen" : "min-h-screen bg-gradient-to-br from-slate-50 via-white to-slate-100"}
+      // An institute's workspace is washed in its own tint, fading to neutral —
+      // its colour without competing with the content.
+      style={isOrganization ? { background: "linear-gradient(180deg, var(--brand-tint) 0px, #f8fafc 480px)" } : undefined}
+    >
       {/* Mobile sidebar backdrop */}
       {sidebarOpen && (
         <div

@@ -11,12 +11,12 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { orgAdmin, type RegistrationPolicy, type RegistrationRole, type RegistrationView } from "@/lib/orgAdmin";
-import { Field, Notice, Panel, PrimaryButton, errorText, inputClass } from "./ui";
+import { Field, Notice, Panel, SaveBar, SectionSkeleton, errorText, inputClass } from "./ui";
 
 const POLICIES: { value: RegistrationPolicy; label: string; detail: string }[] = [
-  { value: "invite", label: "By invitation only", detail: "No sign-up form. Your staff create or invite accounts." },
-  { value: "approval", label: "Open, with approval", detail: "Anyone can apply; an administrator approves each student." },
-  { value: "open", label: "Open", detail: "Students can sign in as soon as they register." },
+  { value: "invite", label: "By invitation only", detail: "No sign-up form in the app. You add or invite every account yourself." },
+  { value: "approval", label: "Open, with approval", detail: "Anyone can apply in the app; an administrator approves each one under Registrations." },
+  { value: "open", label: "Open", detail: "Students can use the app as soon as they register. Teachers still wait for approval." },
 ];
 
 /** "Students, Teachers and Parents". */
@@ -79,12 +79,18 @@ const ROLES: { role: RegistrationRole; label: string; detail: string }[] = [
 export default function RegistrationTab({ editable }: { editable: boolean }) {
   const [view, setView] = useState<RegistrationView | null>(null);
   const [roles, setRoles] = useState<Partial<Record<RegistrationRole, boolean>>>({});
+  const [saved, setSaved] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const snapshot = (v: RegistrationView, r: Partial<Record<RegistrationRole, boolean>>) =>
+    JSON.stringify({ policy: v.policy, roles: r, support: v.support, registerMessage: v.registerMessage });
+
   const load = (v: RegistrationView) => {
+    const r = { student: true, ...v.requestedRoles };
     setView(v);
-    setRoles({ student: true, ...v.requestedRoles });
+    setRoles(r);
+    setSaved(snapshot(v, r));
   };
 
   useEffect(() => {
@@ -92,7 +98,9 @@ export default function RegistrationTab({ editable }: { editable: boolean }) {
   }, []);
 
   if (error) return <Notice tone="error">{error}</Notice>;
-  if (!view) return <p className="text-sm text-slate-500">Loading…</p>;
+  if (!view) return <SectionSkeleton rows={3} />;
+
+  const dirty = snapshot(view, roles) !== saved;
 
   const save = async () => {
     setBusy(true);
@@ -117,11 +125,7 @@ export default function RegistrationTab({ editable }: { editable: boolean }) {
     <div className="space-y-5">
       <InAppStatus view={view} />
 
-      <Panel
-        title="Public registration"
-        description="Applies in the app straight away — no new build needed."
-        action={editable ? <PrimaryButton busy={busy} onClick={save}>Save</PrimaryButton> : null}
-      >
+      <Panel title="How people join" description="Applies in the app straight away — no new build needed.">
         <div className="grid gap-3 sm:grid-cols-3">
           {POLICIES.map((p) => (
             <button
@@ -129,11 +133,18 @@ export default function RegistrationTab({ editable }: { editable: boolean }) {
               type="button"
               disabled={!editable}
               onClick={() => setView({ ...view, policy: p.value })}
-              className={`text-left rounded-lg border px-4 py-3 transition-colors disabled:cursor-not-allowed ${
-                view.policy === p.value ? "border-emerald-500 bg-emerald-50" : "border-slate-200 hover:bg-slate-50"
+              aria-pressed={view.policy === p.value}
+              className={`text-left rounded-xl border px-4 py-3.5 transition-colors disabled:cursor-not-allowed ${
+                view.policy === p.value ? "border-brand-soft bg-brand-tint ring-2 ring-[var(--brand-primary)]" : "border-slate-200 hover:bg-slate-50"
               }`}
             >
-              <span className="block text-sm font-semibold text-slate-900">{p.label}</span>
+              <span className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <span
+                  aria-hidden="true"
+                  className={`h-4 w-4 shrink-0 rounded-full border-2 ${view.policy === p.value ? "border-[var(--brand-primary)] bg-[var(--brand-primary)] shadow-[inset_0_0_0_2px_white]" : "border-slate-300"}`}
+                />
+                {p.label}
+              </span>
               <span className="mt-1 block text-xs text-slate-500">{p.detail}</span>
             </button>
           ))}
@@ -154,7 +165,7 @@ export default function RegistrationTab({ editable }: { editable: boolean }) {
                 <input
                   type="checkbox"
                   aria-label={r.label}
-                  className="h-5 w-5 accent-emerald-600"
+                  className="accent-brand h-5 w-5"
                   checked={supported && on}
                   disabled={!editable || !supported || r.role === "student" || view.policy === "invite"}
                   onChange={(e) => setRoles({ ...roles, [r.role]: e.target.checked })}
@@ -166,7 +177,7 @@ export default function RegistrationTab({ editable }: { editable: boolean }) {
         {roles.parent ? (
           <p className="mt-3 text-xs text-slate-500">
             Parent link requests wait for you under{" "}
-            <Link href="/dashboard/admin/app-management/parent-requests" className="text-emerald-700 underline">
+            <Link href="/dashboard/admin/app-management/parent-requests" className="link-brand font-medium">
               Parent requests
             </Link>
             .
@@ -190,6 +201,19 @@ export default function RegistrationTab({ editable }: { editable: boolean }) {
         </div>
       </Panel>
       {!editable ? <Notice>Your role can view registration settings but not change them.</Notice> : null}
+      {editable ? (
+        <SaveBar
+          dirty={dirty}
+          busy={busy}
+          onSave={() => void save()}
+          onDiscard={() => {
+            const back = JSON.parse(saved) as { policy: RegistrationPolicy; roles: typeof roles; support: RegistrationView["support"]; registerMessage: string };
+            setView({ ...view, policy: back.policy, support: back.support, registerMessage: back.registerMessage });
+            setRoles(back.roles);
+          }}
+          label="Save sign-up settings"
+        />
+      ) : null}
     </div>
   );
 }
