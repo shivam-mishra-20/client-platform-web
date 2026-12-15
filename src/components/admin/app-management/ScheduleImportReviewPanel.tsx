@@ -1,5 +1,6 @@
 "use client";
 import { Fragment, useMemo, useState } from "react";
+import { roomName, useScheduleRooms } from "@/lib/schedule/rooms";
 import {
   ZoomIn,
   ZoomOut,
@@ -168,6 +169,9 @@ export default function ScheduleImportReviewPanel({
   const [groupFilter, setGroupFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<{ tempId: string; field: string } | null>(null);
+  // The institute's switched-on rooms (Manage Rooms), not a fixed 1–11.
+  const { rooms: scheduleRooms } = useScheduleRooms();
+  const roomChoices = scheduleRooms.filter((room) => room.active);
 
   const issuesByTempId = useMemo(() => {
     const map = new Map<string, ScheduleImportIssue[]>();
@@ -642,9 +646,9 @@ export default function ScheduleImportReviewPanel({
                                       className={inputCls}
                                     >
                                       <option value="">—</option>
-                                      {Array.from({ length: 11 }, (_, i) => i + 1).map((n) => (
-                                        <option key={n} value={n}>
-                                          {n}
+                                      {roomChoices.map((room) => (
+                                        <option key={room.number} value={room.number}>
+                                          {room.name}
                                         </option>
                                       ))}
                                     </select>
@@ -654,7 +658,7 @@ export default function ScheduleImportReviewPanel({
                                       onClick={() => setEditing({ tempId: entry.tempId, field: "room" })}
                                       className={`${cellBtn} ${entry.roomNumber === null ? "text-amber-700" : ""}`}
                                     >
-                                      {entry.roomNumber ?? "—"}
+                                      {entry.roomNumber === null ? "—" : roomName(scheduleRooms, entry.roomNumber)}
                                     </button>
                                   )}
                                 </td>

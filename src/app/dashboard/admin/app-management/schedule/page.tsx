@@ -8,9 +8,12 @@ import dynamic from "next/dynamic";
 import { CalendarIcon, ClockIcon } from "lucide-react";
 
 import AdminTimeSlotsConfig from "@/components/admin/app-management/AdminTimeSlotsConfig";
+import ManageRoomsConfig from "@/components/admin/app-management/ManageRoomsConfig";
+import RoomOccupancyView from "@/components/admin/app-management/RoomOccupancyView";
 import ScheduleImportFlow from "@/components/admin/app-management/ScheduleImportFlow";
 import { toast } from "sonner";
-import { useClassLevels, useClassValues, useRooms, useTenant } from "@/lib/tenant/context";
+import { useClassLevels, useClassValues, useTenant } from "@/lib/tenant/context";
+import { bookableRooms, roomName, useScheduleRooms } from "@/lib/schedule/rooms";
 
 // Dynamically import AdminBatchManagement to avoid SSR issues
 const AdminBatchManagement = dynamic(
@@ -92,10 +95,6 @@ interface LeaveRecord {
 }
 
 const FALLBACK_CLASS_LEVELS = ["7", "8", "9", "10", "11", "12"];
-const FALLBACK_ROOMS = Array.from({ length: 11 }, (_, i) => ({
-  name: `Room ${i + 1}`,
-  capacity: 20,
-}));
 
 const DEFAULT_MORNING_TIME_SLOTS: TimeSlot[] = [
   { start: "10:30", end: "11:30", label: "10:30 AM - 11:30 AM" },
@@ -239,7 +238,14 @@ function getBatchDisplayLabel(schedule: Partial<Schedule>): string {
 
 export default function ScheduleManagement() {
   const CLASS_LEVELS = useClassValues(FALLBACK_CLASS_LEVELS);
-  const ROOM_OPTIONS = useRooms(FALLBACK_ROOMS);
+  // ── Rooms ─────────────────────────────────────────────────────────────────
+  // From `/schedule/rooms`: each room has a PERMANENT number (what a schedule's
+  // `roomNumber` stores) and an editable name. Always label with
+  // `roomName(scheduleRooms, n)` — never "Room " + n — so a renamed room reads
+  // the same in the grid, the form and every export. Edited via Manage Rooms.
+  const { rooms: scheduleRooms, reload: reloadRooms } = useScheduleRooms();
+  const [roomsVersion, setRoomsVersion] = useState(0);
+  const defaultRoomNumber = scheduleRooms.find((room) => room.active)?.number ?? 1;
   const CLASS_LEVEL_DEFS = useClassLevels([]);
 
   // ── The institute printed on exported spreadsheets ───────────────────────
@@ -270,7 +276,7 @@ export default function ScheduleManagement() {
     },
     [CLASS_LEVEL_DEFS],
   );
-  const [activeTab, setActiveTab] = useState<"regular" | "custom" | "batches" | "daily_view">(
+  const [activeTab, setActiveTab] = useState<"regular" | "custom" | "batches" | "daily_view" | "room_occupancy">(
     "regular"
   );
   const [schedules, setSchedules] = useState<Schedule[]>([]);
@@ -945,7 +951,7 @@ export default function ScheduleManagement() {
       classLevel: filterClass,
       batch: filterBatch,
       batches: filterBatch ? [filterBatch] : [],
-      roomNumber: 1,
+      roomNumber: defaultRoomNumber,
       teacherId: "",
       selectedStudents: [],
     });
@@ -1136,7 +1142,7 @@ export default function ScheduleManagement() {
                   richText: [
                     { text: sch.subject + "\n",                          font: { bold: true, size: 11, color: { argb: dc.accent } } },
                     { text: (sch.teacherName || "Teacher TBA") + "\n",   font: { size: 9, italic: true, color: { argb: C_TEXT_MED } } },
-                    { text: "Room " + sch.roomNumber,                    font: { size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    { text: roomName(scheduleRooms, sch.roomNumber),     font: { size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
                   ],
                 };
                 cell.fill      = solidFill(dc.bg);
@@ -1372,7 +1378,7 @@ export default function ScheduleManagement() {
                   richText: [
                     { text: sch.subject + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
                     { text: (sch.teacherName || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
-                    { text: "Room " + sch.roomNumber,         font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    { text: roomName(scheduleRooms, sch.roomNumber), font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
                     ...(isCust ? [{ text: "\n★ Special", font: { name: "Calibri", size: 8, bold: true, color: { argb: C_AMBER } } }] : []),
                   ],
                 };
@@ -1457,7 +1463,7 @@ export default function ScheduleManagement() {
                   richText: [
                     { text: entry.subject + "\n",                                    font: { name: "Calibri", bold: true, size: 11, color: { argb: cp.dark } } },
                     { text: `Class ${entry.cl}${entry.bn ? " · " + entry.bn : ""}\n`, font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } },
-                    { text: "Room " + entry.room,                                    font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    { text: roomName(scheduleRooms, entry.room),                     font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
                   ],
                 };
                 cell.fill      = solidFill(cp.pale);
@@ -1544,7 +1550,7 @@ export default function ScheduleManagement() {
                   richText: [
                     { text: sch.subject + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
                     { text: (sch.teacherName || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
-                    { text: "Room " + sch.roomNumber,         font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    { text: roomName(scheduleRooms, sch.roomNumber), font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
                     ...(isCust ? [{ text: "\n★ Custom", font: { name: "Calibri", size: 8, bold: true, color: { argb: C_AMBER } } }] : []),
                   ],
                 };
@@ -1618,11 +1624,12 @@ export default function ScheduleManagement() {
           { key: "regular", label: "Regular Schedule", icon: "📅" },
           { key: "custom", label: "Custom Schedule", icon: "📝" },
           { key: "daily_view", label: "Daily View", icon: "📋" },
+          { key: "room_occupancy", label: "Room Occupancy", icon: "🚪" },
           { key: "batches", label: "Batch Management", icon: "👥" },
         ].map((tab) => (
           <button
             key={tab.key}
-            onClick={() => setActiveTab(tab.key as "regular" | "custom" | "batches" | "daily_view")}
+            onClick={() => setActiveTab(tab.key as "regular" | "custom" | "batches" | "daily_view" | "room_occupancy")}
             className={`px-4 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center gap-2 ${
               activeTab === tab.key
                 ? "bg-emerald-600 text-white shadow-lg shadow-emerald-500/30 scale-105"
@@ -1655,6 +1662,12 @@ export default function ScheduleManagement() {
               </select>
             </div>
             <AdminTimeSlotsConfig onTimeSlotsUpdated={() => loadInitialData()} />
+            <ManageRoomsConfig
+              onRoomsUpdated={() => {
+                reloadRooms();
+                setRoomsVersion((v) => v + 1);
+              }}
+            />
           </div>
         </div>
       )}
@@ -1791,7 +1804,7 @@ export default function ScheduleManagement() {
                                       <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
                                         <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" />
                                       </svg>
-                                      Room {cell.roomNumber}
+                                      {roomName(scheduleRooms, cell.roomNumber)}
                                     </span>
                                   </div>
                                   <p className="text-xs text-slate-600 truncate mt-1 font-medium">
@@ -1981,7 +1994,7 @@ export default function ScheduleManagement() {
                                   {getBatchDisplayLabel(cell)}
                                 </p>
                                 <div className="flex items-center justify-between text-[10px] text-slate-500">
-                                  <span>R-{cell.roomNumber}</span>
+                                  <span className="truncate max-w-[70px]" title={roomName(scheduleRooms, cell.roomNumber)}>{roomName(scheduleRooms, cell.roomNumber)}</span>
                                   <span className="truncate max-w-[60px]" title={cell.teacherName || cell.teacherId || 'TBA'}>{(cell.teacherName || cell.teacherId || 'TBA')?.split(' ')[0]}</span>
                                 </div>
                               </div>
@@ -2140,7 +2153,7 @@ export default function ScheduleManagement() {
                                   {getBatchDisplayLabel(cell)}
                                 </p>
                                 <div className="flex items-center justify-between text-[10px] text-slate-500">
-                                  <span>R-{cell.roomNumber}</span>
+                                  <span className="truncate max-w-[70px]" title={roomName(scheduleRooms, cell.roomNumber)}>{roomName(scheduleRooms, cell.roomNumber)}</span>
                                   <span className="truncate max-w-[60px]" title={cell.teacherName || cell.teacherId || 'TBA'}>{(cell.teacherName || cell.teacherId || 'TBA')?.split(' ')[0]}</span>
                                 </div>
                                 {cell.scheduleType === 'custom' && <span className="text-[9px] text-amber-600 font-bold block mt-0.5">Custom</span>}
@@ -2160,6 +2173,18 @@ export default function ScheduleManagement() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Room Occupancy - occupied / vacant rooms per slot */}
+      {activeTab === "room_occupancy" && (
+        <RoomOccupancyView
+          slots={visibleTimeSlots}
+          date={customWeekStart}
+          onDateChange={setCustomWeekStart}
+          classLabel={classLabel}
+          instituteName={instituteName}
+          refreshKey={roomsVersion}
+        />
       )}
 
       {/* Batch Management */}
@@ -2508,17 +2533,15 @@ export default function ScheduleManagement() {
                       }
                       className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                     >
-                      {/* The organization's own rooms. `roomNumber` stays a
-                          NUMBER on the wire — the schedule schema and every
-                          consumer of it are unchanged — so the option's value
-                          is the room's position and its label is the room's
-                          configured name. Abhigyan's rooms are named "Room 1"
-                          through "Room 11", so this renders exactly what it
-                          rendered before; an institute with a "Hall A" sees
-                          "Hall A". */}
-                      {ROOM_OPTIONS.map((room, i) => (
-                        <option key={room.name} value={i + 1}>
+                      {/* The institute's rooms (Manage Rooms). The value is the
+                          room's PERMANENT number — what the schedule stores —
+                          and the label its current name. Switched-off rooms
+                          are not offered, except the one an edited class is
+                          already in, so editing never silently moves a class. */}
+                      {bookableRooms(scheduleRooms, editingSchedule?.roomNumber).map((room) => (
+                        <option key={room.number} value={room.number}>
                           {room.name}
+                          {room.active ? "" : " (switched off)"}
                         </option>
                       ))}
                     </select>
