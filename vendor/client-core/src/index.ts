@@ -3,7 +3,7 @@
  *
  * ── Scope, stated as a rule ─────────────────────────────────────────────────
  * Something belongs here only if BOTH clients would otherwise implement it
- * identically AND getting it different would be a defect. That is three things:
+ * identically AND getting it different would be a defect. That is these things:
  *
  *   types    the shape of `/api/me/context`, transcribed from the server
  *   access   whether a module/permission/role permits something
@@ -11,6 +11,7 @@
  *   mobile   whether an organization's configuration can become an app —
  *            shared with central-be, which reports readiness, and with
  *            client-platform-app, which refuses the build
+ *   students the requests and answers of the student API (types only)
  *
  * Everything else stays in the clients, because it genuinely differs:
  * navigation registries, guard components, theme assembly, storage, and every
@@ -26,3 +27,4 @@ export * from './types';
 export * from './access';
 export * from './color';
 export * from './mobileBuild';
+export * from './students';
