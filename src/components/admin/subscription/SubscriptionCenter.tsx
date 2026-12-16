@@ -29,6 +29,7 @@ import { useTenant } from "@/lib/tenant/context";
 import {
   orgAdmin,
   type CataloguePlan,
+  type OnlineBilling,
   type OrgCapabilities,
   type PlanView,
   type SelfServeOrder,
@@ -51,6 +52,7 @@ import {
 } from "@/components/admin/organization/ui";
 import PlanCatalog from "./PlanCatalog";
 import { BillingDetails, InvoiceActions, Invoices, Payments, Requests } from "./BillingRecords";
+import { AutopayPanel, PayNowButton, RefundsPanel, usePaymentReturn } from "./OnlinePayments";
 import { ORDER_KIND, STATUS, daysUntil, formatDate, limitText, paise, priceFor, rupees } from "./format";
 
 const VIEWS = [
@@ -73,17 +75,27 @@ export default function SubscriptionCenter() {
   const [state, setState] = useState<SelfServeState | null>(null);
   const [catalogue, setCatalogue] = useState<{ plans: CataloguePlan[]; limitKeys: Record<string, { label: string; unit: string; enforced: boolean }> } | null>(null);
   const [caps, setCaps] = useState<OrgCapabilities | null>(null);
+  // Online payment and auto-pay (Cashfree). Null when it could not be loaded:
+  // the page then simply offers no online actions.
+  const [online, setOnline] = useState<OnlineBilling | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [p, s, c, k] = await Promise.all([orgAdmin.plan(), orgAdmin.subscription(), orgAdmin.plans(), orgAdmin.capabilities()]);
+      const [p, s, c, k, o] = await Promise.all([
+        orgAdmin.plan(),
+        orgAdmin.subscription(),
+        orgAdmin.plans(),
+        orgAdmin.capabilities(),
+        orgAdmin.online().catch(() => null),
+      ]);
       setPlan(p);
       setState(s);
       setCatalogue({ plans: c.plans, limitKeys: c.limitKeys });
       setCaps(k);
+      setOnline(o);
     } catch (e) {
       setError(errorText(e));
     }
@@ -105,6 +117,14 @@ export default function SubscriptionCenter() {
     void tenant.refresh();
     choose("overview");
   };
+
+  // Back from a bank redirect or Cashfree's auto-pay approval: confirm, then reload.
+  const afterReturn = useCallback(() => {
+    setRefreshKey((k) => k + 1);
+    void load();
+    void tenant.refresh();
+  }, [load, tenant]);
+  usePaymentReturn(afterReturn);
 
   const editable = Boolean(caps?.settings);
   const billing = plan?.billing;
@@ -155,6 +175,7 @@ export default function SubscriptionCenter() {
           currentPlan={currentPlan}
           catalogue={catalogue.plans}
           editable={editable}
+          online={online}
           onChanged={changed}
           onChoosePlan={() => choose("plans")}
         />
@@ -170,8 +191,9 @@ export default function SubscriptionCenter() {
         />
       ) : view === "invoices" ? (
         <div className="space-y-6">
-          <Invoices refreshKey={refreshKey} />
+          <Invoices refreshKey={refreshKey} online={online} onPaid={changed} />
           <Payments payments={billing?.payments ?? []} />
+          <RefundsPanel editable={editable} refreshKey={refreshKey} />
           <Requests refreshKey={refreshKey} />
         </div>
       ) : (
@@ -189,6 +211,7 @@ function Overview({
   currentPlan,
   catalogue,
   editable,
+  online,
   onChanged,
   onChoosePlan,
 }: {
@@ -197,6 +220,7 @@ function Overview({
   currentPlan: CataloguePlan | null;
   catalogue: CataloguePlan[];
   editable: boolean;
+  online: OnlineBilling | null;
   onChanged: (message?: string) => void;
   onChoosePlan: () => void;
 }) {
@@ -325,7 +349,9 @@ function Overview({
         ) : null}
       </section>
 
-      {state.openOrder ? <OpenOrder order={state.openOrder} editable={editable} onChanged={onChanged} /> : null}
+      {state.openOrder ? <OpenOrder order={state.openOrder} editable={editable} online={online} onChanged={onChanged} /> : null}
+
+      <AutopayPanel online={online} editable={editable} onChanged={onChanged} />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Panel
@@ -372,7 +398,8 @@ function Overview({
         title="How billing works"
         points={[
           "A free trial switches a plan on at once, with no payment. It can be used once.",
-          "Buying, renewing, upgrading or downgrading creates an invoice. Your plan changes when the payment is confirmed — never before.",
+          "Buying, renewing, upgrading or downgrading creates an invoice. Pay it online with Pay now (or by bank transfer); your plan changes when the payment is confirmed — never before.",
+          "A week before your plan renews, its renewal invoice appears here. With auto-pay on, it is charged automatically a day or two before the renewal date.",
           "Paying early never loses days: the new period starts where your current trial or paid period ends.",
           "If a payment is late you keep full access for 7 days. After that the institute becomes read-only — everyone can still sign in, view and export, and you can still renew from this page.",
           "Cancelling stops at the end of what you have already paid for. You can keep the subscription any time before that date. Nothing is ever deleted.",
@@ -487,7 +514,17 @@ function StatusBanner({ plan, state, onChoosePlan }: { plan: PlanView; state: Se
   return null;
 }
 
-function OpenOrder({ order, editable, onChanged }: { order: SelfServeOrder; editable: boolean; onChanged: (m?: string) => void }) {
+function OpenOrder({
+  order,
+  editable,
+  online,
+  onChanged,
+}: {
+  order: SelfServeOrder;
+  editable: boolean;
+  online: OnlineBilling | null;
+  onChanged: (m?: string) => void;
+}) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const withdraw = async () => {
@@ -520,6 +557,9 @@ function OpenOrder({ order, editable, onChanged }: { order: SelfServeOrder; edit
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {order.status === "issued" ? <InvoiceActions inv={{ id: order.id, number: order.number }} /> : null}
+          {editable && order.status === "issued" ? (
+            <PayNowButton invoiceId={order.id} amountMinor={order.totalMinor} online={online} onPaid={(m) => onChanged(m)} size="sm" />
+          ) : null}
           {editable ? (
             <QuietButton size="sm" onClick={() => setConfirming(true)}>
               Withdraw order
@@ -541,7 +581,9 @@ function OpenOrder({ order, editable, onChanged }: { order: SelfServeOrder; edit
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">How to pay</p>
               <p className="mt-1 whitespace-pre-line text-sm text-slate-700">
-                {order.paymentInstructions || "Use the payment details on the invoice, quoting its number."}
+                {online?.payments === "on"
+                  ? `Pay now online with UPI, a card or net banking${order.paymentInstructions ? ` — or: ${order.paymentInstructions}` : "."}`
+                  : order.paymentInstructions || "Use the payment details on the invoice, quoting its number."}
               </p>
             </div>
           </>

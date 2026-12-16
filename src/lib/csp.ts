@@ -48,19 +48,28 @@ const API_ORIGINS = Array.from(
   ),
 ).join(" ");
 
+/**
+ * Cashfree's checkout, for an institute paying an invoice or setting up
+ * auto-pay (Subscription & billing). Its SDK script is loaded by our own
+ * nonced code ('strict-dynamic' covers it; the host is listed for browsers
+ * without strict-dynamic), it talks to and frames *.cashfree.com, and a
+ * redirect flow posts a form there.
+ */
+const CASHFREE = "https://sdk.cashfree.com https://*.cashfree.com";
+
 export function contentSecurityPolicy(nonce: string): string {
   return [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https://sdk.cashfree.com${isDev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
     "font-src 'self' data: https://cdn.jsdelivr.net",
     `img-src 'self' data: blob: https: ${API_ORIGINS}`,
-    `connect-src 'self' ${API_ORIGINS} data: blob:${isDev ? " ws: wss:" : ""}`,
-    "frame-src 'self' blob: https://www.youtube.com https://www.youtube-nocookie.com",
+    `connect-src 'self' ${API_ORIGINS} ${CASHFREE} data: blob:${isDev ? " ws: wss:" : ""}`,
+    `frame-src 'self' blob: https://www.youtube.com https://www.youtube-nocookie.com ${CASHFREE}`,
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
-    "form-action 'self'",
+    `form-action 'self' ${CASHFREE}`,
     "frame-ancestors 'none'",
   ].join("; ");
 }

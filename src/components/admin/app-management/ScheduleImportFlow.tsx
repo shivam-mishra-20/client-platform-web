@@ -44,6 +44,16 @@ interface ScheduleImportFlowProps {
 type Step = "upload" | "review" | "done";
 
 const STORAGE_KEY = "scheduleImport_draft";
+// The background extraction job being waited on, so a refresh resumes it.
+const JOB_KEY = "scheduleImport_job";
+const JOB_POLL_MS = 2500;
+
+/** What the admin is told while a background extraction job runs. */
+function stageLabel(jobState?: string, stage?: string): string {
+  if (jobState === "deferred") return "Waiting for free AI capacity — this continues automatically…";
+  if (jobState === "queued") return stage === "retrying" ? "Retrying…" : "Queued…";
+  return "Reading schedule… this can take up to a minute";
+}
 const ACCEPTED_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
 const ACCEPTED_EXTS = [".jpg", ".jpeg", ".png", ".webp"];
 
@@ -71,7 +81,9 @@ export default function ScheduleImportFlow({
   const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
   const [dateHint, setDateHint] = useState(defaultDate);
   const [extracting, setExtracting] = useState(false);
+  const [extractStage, setExtractStage] = useState<string | null>(null);
   const [extractError, setExtractError] = useState<string | null>(null);
+  const pollStopped = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Review step
@@ -221,41 +233,104 @@ export default function ScheduleImportFlow({
     [handleFileSelect]
   );
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function applyExtraction(data: any) {
+    setImageUrl(data.imageUrl);
+    setScheduleDate(data.scheduleDate);
+    setEntries(data.entries || []);
+    setExtractNotice({
+      warnings: Array.isArray(data.warnings) ? data.warnings : [],
+      declaredCells: data?.meta?.declaredCells ?? 0,
+      totalFound: data?.meta?.totalFound ?? (data.entries || []).length,
+      rejectedCount: data?.meta?.rejectedCount ?? 0,
+      summary: data?.summary ?? null,
+      incomplete: Boolean(data?.incomplete),
+    });
+    setIncompleteAcknowledged(false);
+    setStep("review");
+  }
+
+  // Wait for a background extraction job. The job runs on the server whether
+  // or not this page stays open; its id is kept so a refresh picks it up.
+  async function pollJob(jobId: string) {
+    pollStopped.current = false;
+    for (;;) {
+      if (pollStopped.current) return;
+      const res = await authFetch(`${API_BASE}/schedule/extract-jobs/${encodeURIComponent(jobId)}`);
+      const job = await res.json().catch(() => null);
+      if (res.status === 404) {
+        sessionStorage.removeItem(JOB_KEY);
+        throw new Error("This extraction is no longer available. Please upload the photo again.");
+      }
+      if (!res.ok) throw new Error(job?.error || "Couldn't check the extraction.");
+      if (job.jobState === "completed") {
+        sessionStorage.removeItem(JOB_KEY);
+        applyExtraction(job.result || {});
+        return;
+      }
+      if (job.jobState === "failed" || job.jobState === "cancelled") {
+        sessionStorage.removeItem(JOB_KEY);
+        throw new Error(job.error?.message || "Couldn't read this schedule image.");
+      }
+      setExtractStage(stageLabel(job.jobState, job.stage));
+      await new Promise((r) => setTimeout(r, JOB_POLL_MS));
+    }
+  }
+
+  // Resume a job that was running when the page was refreshed or closed.
+  useEffect(() => {
+    if (!isOpen || extracting) return;
+    const jobId = sessionStorage.getItem(JOB_KEY);
+    if (!jobId || sessionStorage.getItem(STORAGE_KEY)) return;
+    setExtracting(true);
+    setExtractStage("Picking up your extraction…");
+    pollJob(jobId)
+      .catch((err) => setExtractError(err instanceof Error ? err.message : "Extraction failed."))
+      .finally(() => {
+        setExtracting(false);
+        setExtractStage(null);
+      });
+    return () => {
+      pollStopped.current = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
   async function handleExtract() {
     if (!selectedFile) return;
     setExtracting(true);
+    setExtractStage(null);
     setExtractError(null);
     try {
       const form = new FormData();
       form.append("image", selectedFile);
       form.append("dateHint", dateHint);
+      // A persistent background job: a slow AI reading no longer has to fit
+      // inside one HTTP request. A server that cannot queue answers inline.
+      form.append("async", "true");
 
-      const res = await authFetch(`${API_BASE}/schedule/extract-image`, {
+      const res = await authFetch(`${API_BASE}/schedule/extract-image?async=1`, {
         method: "POST",
         body: form,
+        // The same photo + date sent twice (double click, retry) is one job.
+        headers: { "Idempotency-Key": `${selectedFile.name}:${selectedFile.size}:${selectedFile.lastModified}:${dateHint}` },
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(data?.error || "Couldn't read this schedule image.");
       }
-
-      setImageUrl(data.imageUrl);
-      setScheduleDate(data.scheduleDate);
-      setEntries(data.entries || []);
-      setExtractNotice({
-        warnings: Array.isArray(data.warnings) ? data.warnings : [],
-        declaredCells: data?.meta?.declaredCells ?? 0,
-        totalFound: data?.meta?.totalFound ?? (data.entries || []).length,
-        rejectedCount: data?.meta?.rejectedCount ?? 0,
-        summary: data?.summary ?? null,
-        incomplete: Boolean(data?.incomplete),
-      });
-      setIncompleteAcknowledged(false);
-      setStep("review");
+      if (data?.jobId && data?.jobState) {
+        sessionStorage.setItem(JOB_KEY, data.jobId);
+        setExtractStage(stageLabel(data.jobState, data.stage));
+        await pollJob(data.jobId);
+      } else {
+        applyExtraction(data);
+      }
     } catch (err) {
       setExtractError(err instanceof Error ? err.message : "Extraction failed.");
     } finally {
       setExtracting(false);
+      setExtractStage(null);
     }
   }
 
@@ -456,7 +531,7 @@ export default function ScheduleImportFlow({
                           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                           <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
                         </svg>
-                        Reading schedule… this can take up to a minute
+                        {extractStage || "Reading schedule… this can take up to a minute"}
                       </>
                     ) : (
                       "Extract Schedule"

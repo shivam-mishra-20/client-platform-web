@@ -15,6 +15,8 @@ interface Question {
   difficulty?: string;
   diagramUrl?: string;
   options?: Array<{ text: string; isCorrect?: boolean }>;
+  /** "pipeline" for the shared question bank; absent for the institute's own questions. */
+  questionBank?: string;
 }
 
 interface FilterOptions {
@@ -63,7 +65,8 @@ export default function QuestionBankPicker({ classLevel, selectedIds, onChange, 
     setFiltersLoading(true);
     (async () => {
       try {
-        const params = new URLSearchParams();
+        // withShared: the institute's own questions plus the shared question bank.
+        const params = new URLSearchParams({ withShared: "1" });
         if (selectedSubject) params.append("subject", selectedSubject);
         const res = (await apiFetch(`/ai/questions/class/${classLevel}/filters?${params}`)) as {
           success: boolean;
@@ -98,7 +101,7 @@ export default function QuestionBankPicker({ classLevel, selectedIds, onChange, 
     setQuestionsLoading(true);
     (async () => {
       try {
-        const params = new URLSearchParams({ limit: "500" });
+        const params = new URLSearchParams({ limit: "500", withShared: "1" });
         if (selectedSubject) params.append("subject", selectedSubject);
         if (selectedChapter) params.append("chapter", selectedChapter);
         if (selectedTopic) params.append("topic", selectedTopic);
@@ -285,6 +288,11 @@ export default function QuestionBankPicker({ classLevel, selectedIds, onChange, 
                       </button>
                     )}
                     <div className="flex gap-1.5 mt-2 flex-wrap">
+                      {q.questionBank === "pipeline" && (
+                        <span className="text-xs text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded" title="From the shared question bank (read-only)">
+                          Shared bank
+                        </span>
+                      )}
                       {q.subject && <span className="text-xs text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded">{q.subject}</span>}
                       {q.topic && <span className="text-xs text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">{q.topic}</span>}
                       {q.difficulty && (

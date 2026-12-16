@@ -207,6 +207,95 @@ export interface SelfServeOrder {
   createdAt: string;
 }
 
+/** Online payment (Cashfree): whether it is on, and the institute's auto-pay mandate. */
+export interface OnlineBilling {
+  /** on: Pay now works. off: not enabled. unavailable: configured wrongly on the server. */
+  payments: 'on' | 'off' | 'unavailable';
+  autopay: {
+    /** Offered at all (needs Cashfree Subscriptions on the platform's account). */
+    enabled: boolean;
+    environment: 'sandbox' | 'production';
+    mandate: AutopayMandate | null;
+  };
+}
+
+export interface AutopayMandate {
+  id: string;
+  subscriptionId: string;
+  status: 'pending' | 'active' | 'paused' | 'on_hold' | 'cancelled' | 'expired' | 'failed';
+  environment: 'sandbox' | 'production';
+  method: string | null;
+  reference: string | null;
+  maxAmountMinor: number;
+  billingInterval: string;
+  authorizedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  createdAt: string;
+  charges: {
+    paymentId: string;
+    invoiceId: string;
+    amountMinor: number;
+    scheduledFor: string;
+    status: 'pending' | 'success' | 'failed';
+    failureReason: string | null;
+    settledAt: string | null;
+  }[];
+}
+
+export interface InvoiceCheckoutView {
+  orderId: string;
+  invoiceId: string;
+  invoiceNumber: string | null;
+  /** `review`: Cashfree took money that does not pay the invoice — the platform team checks it; do not pay again. */
+  status: 'pending' | 'paid' | 'failed' | 'expired' | 'superseded' | 'review';
+  amountMinor: number;
+  /** Paid: what was actually paid — `amountMinor` less any Cashfree offer discount. */
+  paidMinor: number | null;
+  discountMinor: number;
+  offer: string | null;
+  paidAt: string | null;
+  settled: boolean;
+  reference: string | null;
+  method: string | null;
+  lastAttempt: { status: string; message?: string } | null;
+  settleError: string | null;
+}
+
+export interface RefundRequestView {
+  id: string;
+  status: 'open' | 'refunding' | 'refunded' | 'declined' | 'failed';
+  requestedMinor: number;
+  approvedMinor: number | null;
+  refundedMinor: number;
+  reason: string;
+  note: string | null;
+  arn: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  processedAt: string | null;
+  paymentId: string | null;
+}
+
+/** One of the institute's payments, with what the refund policy gives on it now. */
+export interface OrgPaymentRow {
+  id: string;
+  amountMinor: number;
+  refundedMinor: number;
+  method: string;
+  provider: string;
+  reference: string;
+  receivedAt: string;
+  periodStart: string | null;
+  periodEnd: string | null;
+  invoiceId: string | null;
+  invoiceNumber: string | null;
+  onlineRefund: boolean;
+  canRequest: boolean;
+  policy: { amountMinor: number; rule: string; explanation: string } | null;
+  request: RefundRequestView | null;
+}
+
 /** What the institute can do about its subscription right now — decided by the server. */
 export interface SelfServeState {
   platformOwned: boolean;
@@ -342,6 +431,29 @@ export const orgAdmin = {
   invoiceDocumentPath: (id: string, format: 'html' | 'pdf') =>
     `/org-admin/billing/invoices/${encodeURIComponent(id)}/document?format=${format}`,
   requests: () => apiFetch('/org-admin/subscription/requests') as Promise<{ requests: SubscriptionRequest[] }>,
+  // ── Online payment (Cashfree) ─────────────────────────────────────────────
+  // Paid is decided by the server asking Cashfree; this only opens the
+  // checkout with the session the server created, then asks it to look.
+  online: () => apiFetch('/org-admin/billing/online') as Promise<OnlineBilling>,
+  payInvoice: (id: string, returnUrl: string) =>
+    apiFetch(`/org-admin/billing/invoices/${encodeURIComponent(id)}/checkout`, { method: 'POST', ...json({ returnUrl }) }) as Promise<
+      | { alreadyPaid: true; checkout: InvoiceCheckoutView }
+      | { alreadyPaid: false; orderId: string; paymentSessionId: string; environment: 'sandbox' | 'production'; checkout: InvoiceCheckoutView }
+    >,
+  confirmCheckout: (orderId: string) =>
+    apiFetch(`/org-admin/billing/checkouts/${encodeURIComponent(orderId)}/confirm`, { method: 'POST' }) as Promise<{ checkout: InvoiceCheckoutView }>,
+  startAutopay: (returnUrl: string) =>
+    apiFetch('/org-admin/billing/autopay', { method: 'POST', ...json({ returnUrl }) }) as Promise<{
+      subscriptionId: string;
+      sessionId: string;
+      environment: 'sandbox' | 'production';
+      maxAmountMinor: number;
+    }>,
+  cancelAutopay: () => apiFetch('/org-admin/billing/autopay/cancel', { method: 'POST' }) as Promise<{ mandate: AutopayMandate }>,
+  billingPayments: () => apiFetch('/org-admin/billing/payments') as Promise<{ payments: OrgPaymentRow[] }>,
+  refundRequests: () => apiFetch('/org-admin/billing/refund-requests') as Promise<{ requests: RefundRequestView[] }>,
+  requestRefund: (paymentId: string, reason: string) =>
+    apiFetch('/org-admin/billing/refund-requests', { method: 'POST', ...json({ paymentId, reason }) }) as Promise<{ request: RefundRequestView; duplicate: boolean }>,
   createRequest: (body: { kind: SubscriptionRequest['kind']; planKey?: string; billingInterval?: string; message?: string }) =>
     apiFetch('/org-admin/subscription/requests', { method: 'POST', ...json(body) }) as Promise<{
       request: SubscriptionRequest;

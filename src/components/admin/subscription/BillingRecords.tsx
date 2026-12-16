@@ -11,7 +11,8 @@ import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { FileText, Download } from "lucide-react";
 import { authFetch } from "@/lib/api";
-import { orgAdmin, type OrgBillingDetails, type OrgInvoice, type PlanView, type SubscriptionRequest } from "@/lib/orgAdmin";
+import { orgAdmin, type OnlineBilling, type OrgBillingDetails, type OrgInvoice, type PlanView, type SubscriptionRequest } from "@/lib/orgAdmin";
+import { PayNowButton } from "./OnlinePayments";
 import { Badge, Field, Notice, Panel, SaveBar, errorText, inputClass } from "@/components/admin/organization/ui";
 import { STATUS, formatDate, paise, rupees } from "./format";
 
@@ -60,7 +61,15 @@ export function InvoiceActions({ inv }: { inv: { id: string; number?: string | n
   );
 }
 
-export function Invoices({ refreshKey }: { refreshKey?: number }) {
+export function Invoices({
+  refreshKey,
+  online,
+  onPaid,
+}: {
+  refreshKey?: number;
+  online?: OnlineBilling | null;
+  onPaid?: (message: string) => void;
+}) {
   const [invoices, setInvoices] = useState<OrgInvoice[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -76,7 +85,11 @@ export function Invoices({ refreshKey }: { refreshKey?: number }) {
   return (
     <Panel
       title="Invoices"
-      description="Issued by the platform. Pay using the instructions on the invoice; it is marked paid once the payment is confirmed."
+      description={
+        online?.payments === "on"
+          ? "Issued by the platform. Pay online with Pay now, or by the instructions on the invoice; it is marked paid once the payment is confirmed."
+          : "Issued by the platform. Pay using the instructions on the invoice; it is marked paid once the payment is confirmed."
+      }
     >
       {error ? <Notice tone="error">{error}</Notice> : null}
       {overdue ? (
@@ -118,7 +131,12 @@ export function Invoices({ refreshKey }: { refreshKey?: number }) {
                   </td>
                   <td className="px-3 py-3 text-right font-medium tabular-nums text-slate-900">{paise(inv.totalMinor)}</td>
                   <td className="px-5 py-3 text-right whitespace-nowrap">
-                    <InvoiceActions inv={inv} />
+                    <span className="inline-flex items-center gap-2">
+                      <InvoiceActions inv={inv} />
+                      {inv.status === "issued" && onPaid ? (
+                        <PayNowButton invoiceId={inv.id} amountMinor={inv.balanceMinor ?? inv.totalMinor} online={online ?? null} onPaid={onPaid} size="sm" />
+                      ) : null}
+                    </span>
                   </td>
                 </tr>
               ))}

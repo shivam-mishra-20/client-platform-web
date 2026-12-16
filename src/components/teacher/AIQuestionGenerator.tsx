@@ -156,6 +156,12 @@ function describeJobStage(job: GenerationJob): string {
         : "Reading scanned pages…";
     case "generating":
       return "Writing questions…";
+    // The job is persistent: it waits for free AI capacity (or retries a
+    // provider hiccup) on the server and continues by itself.
+    case "deferred":
+      return "Waiting for free AI capacity — this continues automatically…";
+    case "retrying":
+      return "Retrying…";
     default:
       return "Generating Questions...";
   }

@@ -174,7 +174,6 @@ const SmartQuestionImport: React.FC<SmartImportProps> = ({ onClose }) => {
   const [subject, setSubject] = useState("");
   const [topic, setTopic] = useState("");
   const [ocrProvider] = useState<"pdf-parse">("pdf-parse");
-  const [provider, setProvider] = useState<"nvidia" | "ollama">("nvidia");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -365,7 +364,6 @@ const SmartQuestionImport: React.FC<SmartImportProps> = ({ onClose }) => {
       formData.append("subject", subject.trim());
       formData.append("topic", topic.trim());
       formData.append("ocrProvider", ocrProvider);
-      formData.append("provider", provider);
 
       // Add new metadata fields for validation
       if (className.trim()) formData.append("class", className.trim());
@@ -690,40 +688,15 @@ const SmartQuestionImport: React.FC<SmartImportProps> = ({ onClose }) => {
                 </div>
               </div>
 
-              {/* AI model: Cloud (NVIDIA) vs Local (Ollama) */}
+              {/* AI model: chosen by the server (its zero-cost allowlist), not here */}
               <div className="mt-4 p-3 bg-gray-50 border border-gray-200 rounded-lg">
                 <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">AI Model</p>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setProvider("nvidia")}
-                    className={`flex-1 flex items-center gap-2.5 px-3 py-2.5 rounded-lg border-2 text-left transition-all ${
-                      provider === "nvidia"
-                        ? "border-emerald-500 bg-emerald-50"
-                        : "border-gray-200 hover:border-emerald-300 hover:bg-white"
-                    }`}
-                  >
-                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${provider === "nvidia" ? "bg-emerald-500" : "bg-gray-300"}`} />
-                    <div>
-                      <div className="text-sm font-semibold text-gray-900">Cloud · NVIDIA</div>
-                      <div className="text-xs text-gray-500">Nemotron Super 49B · best quality</div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProvider("ollama")}
-                    className={`flex-1 flex items-center gap-2.5 px-3 py-2.5 rounded-lg border-2 text-left transition-all ${
-                      provider === "ollama"
-                        ? "border-violet-500 bg-violet-50"
-                        : "border-gray-200 hover:border-violet-300 hover:bg-white"
-                    }`}
-                  >
-                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${provider === "ollama" ? "bg-violet-500" : "bg-gray-300"}`} />
-                    <div>
-                      <div className="text-sm font-semibold text-gray-900">Local · Ollama</div>
-                      <div className="text-xs text-gray-500">Qwen3:8b · private · offline · zero cost</div>
-                    </div>
-                  </button>
+                <div className="flex items-center gap-2.5">
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-emerald-500" />
+                  <div>
+                    <div className="text-sm font-semibold text-gray-900">Chosen automatically</div>
+                    <div className="text-xs text-gray-500">Approved zero-cost AI models only (Groq, with OpenRouter as fallback)</div>
+                  </div>
                 </div>
               </div>
 

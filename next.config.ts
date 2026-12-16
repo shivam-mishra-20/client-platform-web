@@ -12,8 +12,9 @@ const SECURITY_HEADERS = [
   // Not `no-referrer`: YouTube's embedded player refuses to play without the
   // embedding page's origin. Cross-origin requests get the origin only.
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-  // Nothing here uses the camera, microphone, location or payments.
-  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+  // Nothing here uses the camera, microphone or location. Payments only inside
+  // Cashfree's checkout frames (Subscription & billing → Pay now / auto-pay).
+  { key: "Permissions-Policy", value: 'camera=(), microphone=(), geolocation=(), payment=(self "https://*.cashfree.com"), usb=()' },
   // HTTPS-only, for production builds (browsers ignore it over plain http).
   // No includeSubDomains/preload: those commit every subdomain of whichever
   // domain this is deployed on, which is the domain owner's decision.

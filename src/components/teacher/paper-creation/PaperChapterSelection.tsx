@@ -37,8 +37,10 @@ export default function PaperChapterSelection({
         return;
       }
       // Build query parameters with class and board filters
+      // withShared: chapters from the institute's questions and the shared question bank.
       const params = new URLSearchParams({
         subject: formData.subject,
+        withShared: "1",
       });
 
       if (formData.className) {

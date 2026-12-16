@@ -101,8 +101,6 @@ export default function AutomationDashboard() {
   const [availableFolders, setAvailableFolders] = useState<FolderInfo[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<FolderInfo | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
-  const [aiProvider, setAiProvider] = useState<'ollama' | 'nvidia'>('ollama');
-  const [nvidiaModel, setNvidiaModel] = useState('nvidia/llama-3.3-nemotron-super-49b-v1.5');
   const logsEndRef = useRef<HTMLDivElement>(null);
 
   const connectSSE = useCallback((token: string) => {
@@ -217,7 +215,9 @@ export default function AutomationDashboard() {
     } catch { setError('Failed to stop automation'); }
   };
 
-  const startProcessing = async (folderName: string, files: string[] = [], provider: 'ollama' | 'nvidia' = 'ollama', nModel?: string) => {
+  // The server picks the AI route (its zero-cost allowlist: Groq, with
+  // OpenRouter as fallback). NVIDIA and Ollama were removed on 2026-10-31.
+  const startProcessing = async (folderName: string, files: string[] = []) => {
     try {
       const uniqueFiles = Array.from(new Set(files.filter(Boolean)));
       setProcessingLogs([]);
@@ -228,7 +228,7 @@ export default function AutomationDashboard() {
       const res = await authFetch(`${API_BASE_URL}/automation/trigger`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder: folderName, selectedFiles: uniqueFiles, aiProvider: provider, nvidiaModel: nModel }),
+        body: JSON.stringify({ folder: folderName, selectedFiles: uniqueFiles }),
       });
 
       const data = await res.json();
@@ -238,7 +238,7 @@ export default function AutomationDashboard() {
         if (Array.isArray(data.selectedFiles) && data.selectedFiles.length > 0) {
           addLog(`Selected files: ${data.selectedFiles.length}`);
         }
-        addLog(provider === 'nvidia' ? `AI: NVIDIA ${nModel || 'nemotron-super-49b'} (cloud)` : `AI: Ollama Qwen3:8b (local, JSON mode)`);
+        addLog(data.ai?.model ? `AI: ${data.ai.provider} · ${data.ai.model} (zero-cost route chosen by the server)` : 'AI: zero-cost route chosen by the server');
         startPolling();
       } else {
         addLog(`Failed to start: ${data.message}`);
@@ -334,27 +334,18 @@ export default function AutomationDashboard() {
               <div>
                 <h1 className="text-2xl font-bold text-gray-900">EPUB Question Extractor</h1>
                 <p className="text-sm text-gray-500 mt-0.5">
-                  Powered by{' '}
-                  {aiProvider === 'nvidia' ? (
-                    <>
-                      <span className="font-semibold text-emerald-700">NVIDIA · Nemotron Super 49B</span>
-                      {' '}— cloud
-                    </>
-                  ) : (
-                    <>
-                      <span className="font-semibold text-violet-700">Ollama · Qwen3:8b</span>
-                      {' '}— local, private, zero cloud cost
-                    </>
-                  )}
+                  Powered by the{' '}
+                  <span className="font-semibold text-emerald-700">AI gateway</span>
+                  {' '}— zero-cost models chosen by the server (Groq, OpenRouter fallback)
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-3">
               {/* AI badge */}
-              <div className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${aiProvider === 'nvidia' ? 'bg-emerald-50 border-emerald-200' : 'bg-violet-50 border-violet-200'}`}>
-                <span className={`w-2 h-2 rounded-full animate-pulse ${aiProvider === 'nvidia' ? 'bg-emerald-500' : 'bg-violet-500'}`} />
-                <span className={`text-xs font-medium ${aiProvider === 'nvidia' ? 'text-emerald-700' : 'text-violet-700'}`}>{aiProvider === 'nvidia' ? 'nemotron · cloud' : 'qwen3:8b · local'}</span>
+              <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border bg-emerald-50 border-emerald-200">
+                <span className="w-2 h-2 rounded-full animate-pulse bg-emerald-500" />
+                <span className="text-xs font-medium text-emerald-700">free tier · server-routed</span>
               </div>
 
               <Button
@@ -632,69 +623,18 @@ export default function AutomationDashboard() {
               </div>
 
               <div className="flex-1 overflow-y-auto p-6 space-y-4">
-                {/* AI Provider toggle */}
+                {/* AI provider: chosen by the server, not here */}
                 <div className="rounded-xl border border-gray-200 overflow-hidden">
                   <div className="px-4 py-2.5 bg-gray-50 border-b border-gray-200">
                     <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">AI Provider</p>
                   </div>
-                  <div className="p-3 flex gap-2">
-                    <button
-                      onClick={() => setAiProvider('ollama')}
-                      className={`flex-1 flex items-center gap-2.5 px-3 py-2.5 rounded-lg border-2 text-left transition-all ${
-                        aiProvider === 'ollama'
-                          ? 'border-violet-500 bg-violet-50'
-                          : 'border-gray-200 hover:border-violet-300 hover:bg-gray-50'
-                      }`}
-                    >
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${aiProvider === 'ollama' ? 'bg-violet-500' : 'bg-gray-300'}`} />
-                      <div>
-                        <div className="text-sm font-semibold text-gray-900">Ollama (Local)</div>
-                        <div className="text-xs text-gray-500">Qwen3:8b · private · zero cost</div>
-                      </div>
-                    </button>
-                    <button
-                      onClick={() => setAiProvider('nvidia')}
-                      className={`flex-1 flex items-center gap-2.5 px-3 py-2.5 rounded-lg border-2 text-left transition-all ${
-                        aiProvider === 'nvidia'
-                          ? 'border-blue-500 bg-blue-50'
-                          : 'border-gray-200 hover:border-blue-300 hover:bg-gray-50'
-                      }`}
-                    >
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${aiProvider === 'nvidia' ? 'bg-blue-500' : 'bg-gray-300'}`} />
-                      <div>
-                        <div className="text-sm font-semibold text-gray-900">NVIDIA (Cloud)</div>
-                        <div className="text-xs text-gray-500">Nemotron Super 49B · NVIDIA API</div>
-                      </div>
-                    </button>
-                  </div>
-
-                  {/* NVIDIA model selector — visible only when NVIDIA is selected */}
-                  {aiProvider === 'nvidia' && (
-                    <div className="px-3 pb-3">
-                      <p className="text-xs text-gray-500 mb-1.5 font-medium">NVIDIA Model</p>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {[
-                          { id: 'nvidia/llama-3.3-nemotron-super-49b-v1.5', label: 'Nemotron Super 49B', tag: 'recommended' },
-                          { id: 'nvidia/llama-3.1-nemotron-70b-instruct',   label: 'Nemotron 70B',       tag: 'high quality' },
-                          { id: 'meta/llama-3.3-70b-instruct',              label: 'Llama 3.3 70B',      tag: 'general' },
-                          { id: 'meta/llama-3.1-8b-instruct',               label: 'Llama 3.1 8B',       tag: 'fast · low cost' },
-                        ].map(m => (
-                          <button
-                            key={m.id}
-                            onClick={() => setNvidiaModel(m.id)}
-                            className={`flex flex-col items-start px-3 py-2 rounded-lg border text-left transition-all text-xs ${
-                              nvidiaModel === m.id
-                                ? 'border-blue-500 bg-blue-50 text-blue-800'
-                                : 'border-gray-200 hover:border-blue-300 hover:bg-gray-50 text-gray-700'
-                            }`}
-                          >
-                            <span className="font-semibold">{m.label}</span>
-                            <span className={`text-[10px] mt-0.5 ${nvidiaModel === m.id ? 'text-blue-500' : 'text-gray-400'}`}>{m.tag}</span>
-                          </button>
-                        ))}
-                      </div>
+                  <div className="p-3 flex items-center gap-2.5">
+                    <span className="w-2 h-2 rounded-full shrink-0 bg-emerald-500" />
+                    <div>
+                      <div className="text-sm font-semibold text-gray-900">AI gateway (server-selected)</div>
+                      <div className="text-xs text-gray-500">Approved zero-cost models only — Groq, with OpenRouter as fallback</div>
                     </div>
-                  )}
+                  </div>
                 </div>
 
                 {availableFolders.length > 0 ? (
@@ -813,7 +753,7 @@ export default function AutomationDashboard() {
                   onClick={() => {
                     if (!selectedFolder) return;
                     setShowModal(false);
-                    startProcessing(selectedFolder.name, selectedFiles, aiProvider, aiProvider === 'nvidia' ? nvidiaModel : undefined);
+                    startProcessing(selectedFolder.name, selectedFiles);
                   }}
                   disabled={!selectedFolder || selectedFiles.length === 0}
                   className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40"
