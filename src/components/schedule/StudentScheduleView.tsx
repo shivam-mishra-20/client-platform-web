@@ -3,6 +3,7 @@ import React, { useState, useEffect } from "react";
 import { motion } from "framer-motion";
 import { apiFetch } from "@/lib/api";
 import { getUser } from "@/lib/auth";
+import { formatDateKey, isDateKey, todayKey } from "@/lib/istDate";
 
 interface Schedule {
   _id: string;
@@ -28,6 +29,8 @@ interface LiveSchedule {
   nextClass: Schedule | null;
   todaySchedule: Schedule[];
   currentTime: string;
+  /** Today in IST, "YYYY-MM-DD" (sent by the server). */
+  dateKey?: string;
   dayOfWeek: number;
   currentSlot: string | null;
   nextSlot: string | null;
@@ -210,7 +213,7 @@ export default function StudentScheduleView() {
           <div className="flex items-center gap-4 text-slate-600">
             <span className="font-medium">{DAYS[liveSchedule?.dayOfWeek || 0]}</span>
             <span>•</span>
-            <span>{new Date(liveSchedule?.currentTime || new Date()).toLocaleDateString()}</span>
+            <span>{formatDateKey(isDateKey(liveSchedule?.dateKey) ? liveSchedule.dateKey : todayKey())}</span>
             {user && (
               <>
                 <span>•</span>
