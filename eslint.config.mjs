@@ -26,6 +26,9 @@ const eslintConfig = [
       // happens to live in the repo, not source of this app — it is authored,
       // built and linted in platform-client-core.
       "vendor/**",
+      // The app-design preview is client-platform-app's minified Expo web
+      // export, copied in as a static asset. Generated code, not source.
+      "public/design-preview/**",
     ],
   },
 ];
