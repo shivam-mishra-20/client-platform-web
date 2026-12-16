@@ -12,6 +12,17 @@ type AttendanceRow = {
 
 export default function AdminReports() {
   const [examId, setExamId] = useState("");
+  // The exam is PICKED, not typed: nobody knows an exam's database id, and a
+  // box asking for one made this screen unusable in practice.
+  const [exams, setExams] = useState<{ _id: string; title: string }[]>([]);
+  useEffect(() => {
+    apiFetch("/exams")
+      .then((data) => {
+        const list = Array.isArray(data) ? data : ((data as { items?: unknown[] })?.items ?? []);
+        setExams((list as { _id: string; title: string }[]).filter((e) => e && e._id));
+      })
+      .catch(() => setExams([]));
+  }, []);
   const [attendance, setAttendance] = useState<AttendanceRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0); // For animation refresh
@@ -98,12 +109,19 @@ export default function AdminReports() {
         transition={{ duration: 0.5, delay: 0.1 }}
       >
         <div className="flex-grow flex gap-3">
-          <input
+          <select
             value={examId}
             onChange={(e) => setExamId(e.target.value)}
-            placeholder="Enter Exam ID"
+            aria-label="Exam"
             className="border border-gray-200 rounded-lg px-4 py-2.5 text-sm flex-1 focus:outline-none focus:ring-2 focus:ring-cta/30 focus:border-cta transition-all duration-200"
-          />
+          >
+            <option value="">Choose an exam…</option>
+            {exams.map((e) => (
+              <option key={e._id} value={e._id}>
+                {e.title}
+              </option>
+            ))}
+          </select>
           <motion.button
             onClick={load}
             className="px-5 py-2.5 rounded-lg bg-cta text-white text-sm font-medium shadow-sm hover:bg-cta/90 transition-colors"

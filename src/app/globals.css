@@ -24,17 +24,30 @@
          makes every existing component and every `.bg-primary` utility below
          tenant-aware without being edited.
 
-     An organization with no branding configured gets exactly these values,
-     which are exactly what shipped before this file was touched. */
-  --brand-primary: var(--sage-green);
-  --brand-primary-hover: #8a9a70;
-  --brand-primary-soft: #eef1e8;
-  --brand-on-primary: #111111;
-  --brand-secondary: var(--moss-green);
-  --brand-secondary-hover: #4a6e49;
+     The `--brand-*` defaults are NEUTRAL (lib/brand.ts NEUTRAL_BRAND): the
+     public screens and an organization with no colours of its own must not
+     paint in another institute's palette, even for the first frame. The three
+     legacy names above keep their original values for the legacy screens,
+     and a legacy session re-applies the original palette to every token. */
+  --brand-primary: #4F46E5;
+  --brand-primary-rgb: 79 70 229;
+  --brand-primary-hover: #4338CA;
+  --brand-primary-soft: #EEF2FF;
+  --brand-on-primary: #ffffff;
+  --brand-secondary: #0EA5E9;
+  --brand-secondary-hover: #0284C7;
   --brand-on-secondary: #ffffff;
-  --brand-accent: var(--dark-olive);
+  --brand-accent: #0F172A;
   --brand-on-accent: #ffffff;
+  /* Derived (lib/tenant/branding.ts brandTokens): the brand as legible text,
+     and tints for surfaces. Defaults are the neutral palette's. */
+  --brand-ink: #4F46E5;
+  --brand-soft: #EAE9FC;
+  --brand-tint: #F6F6FE;
+  --brand-border: #B9B5F5;
+  --brand-secondary-rgb: 14 165 233;
+  --brand-secondary-ink: #0A74A3;
+  --brand-secondary-soft: #E2F4FC;
 }
 
 /* Brand-token utilities. Additive: nothing below repaints an existing class. */
@@ -45,6 +58,27 @@
 .text-brand-accent { color: var(--brand-accent); }
 .border-brand { border-color: var(--brand-primary); }
 .ring-brand:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
+
+/* Brand surfaces for the organization admin (App Management). Text uses
+   --brand-ink, never the raw primary, so a light primary stays readable. */
+.text-brand-ink { color: var(--brand-ink); }
+.bg-brand-soft { background-color: var(--brand-soft); }
+.bg-brand-tint { background-color: var(--brand-tint); }
+.border-brand-soft { border-color: var(--brand-border); }
+.text-brand-secondary-ink { color: var(--brand-secondary-ink); }
+.bg-brand-secondary-soft { background-color: var(--brand-secondary-soft); }
+.bg-brand-gradient { background-image: linear-gradient(135deg, var(--brand-primary), var(--brand-secondary)); }
+.btn-brand {
+  background-color: var(--brand-primary);
+  color: var(--brand-on-primary);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.btn-brand:hover:not(:disabled) { background-color: var(--brand-primary-hover); }
+.btn-brand:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
+.field-brand:focus { border-color: var(--brand-primary); box-shadow: 0 0 0 3px rgb(var(--brand-primary-rgb) / 0.18); outline: none; }
+.accent-brand { accent-color: var(--brand-primary); }
+.link-brand { color: var(--brand-ink); text-underline-offset: 2px; }
+.link-brand:hover { text-decoration: underline; }
 
 body {
   background: var(--background);
@@ -68,3 +102,163 @@ body {
 .katex { white-space: normal; }
 .katex .base { white-space: nowrap; }
 
+
+/* ── Sign-in screen ───────────────────────────────────────────────────────────
+   Everything here is drawn from the --brand-* tokens, so the screen wears the
+   institute's colours when its address names one and the neutral palette
+   otherwise. Motion is decorative only and stops for anyone who asked the
+   system for less of it.
+
+   The browser's autofill signal. `:-webkit-autofill` has no event of its own,
+   but an animation it starts does — LoginForm listens for these two names to
+   enable the button for fields Chrome or a password manager filled without
+   telling the page. Unlayered, and the first rule must stay first (the audit
+   suite reads it from the stylesheet). */
+@keyframes auth-autofill-start { from { opacity: 1; } to { opacity: 1; } }
+@keyframes auth-autofill-cancel { from { opacity: 1; } to { opacity: 1; } }
+.auth-input:-webkit-autofill { animation: auth-autofill-start 0.01s; }
+.auth-input:not(:-webkit-autofill) { animation: auth-autofill-cancel 0.01s; }
+/* …and keep the field's own colours instead of the browser's yellow. */
+.auth-input:-webkit-autofill,
+.auth-input:-webkit-autofill:hover,
+.auth-input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #0f172a;
+  -webkit-box-shadow: 0 0 0 1000px #ffffff inset;
+  caret-color: #0f172a;
+}
+
+@keyframes auth-progress { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes auth-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes auth-float-a { 0%, 100% { transform: translate3d(0, 0, 0) scale(1); } 50% { transform: translate3d(7%, 9%, 0) scale(1.08); } }
+@keyframes auth-float-b { 0%, 100% { transform: translate3d(0, 0, 0) scale(1); } 50% { transform: translate3d(-9%, -6%, 0) scale(1.12); } }
+@keyframes auth-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+/* In the components layer, so a utility on the element (`pr-12`, `block`)
+   still wins: unlayered CSS would beat every Tailwind utility. */
+@layer components {
+  .auth-input {
+    display: block;
+    width: 100%;
+    border-radius: 0.875rem;
+    border: 1px solid rgb(203 213 225);
+    background-color: rgb(255 255 255 / 0.92);
+    padding: 0.78rem 0.95rem 0.78rem 2.75rem;
+    font-size: 0.9375rem;
+    line-height: 1.4;
+    color: rgb(15 23 42);
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+    outline: none;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+  }
+  .auth-input::placeholder { color: rgb(148 163 184); }
+  .auth-input:hover { border-color: rgb(148 163 184); }
+  .auth-input:focus {
+    border-color: var(--brand-primary);
+    background-color: #ffffff;
+    box-shadow: 0 0 0 4px rgb(var(--brand-primary-rgb, 79 70 229) / 0.16);
+  }
+  .auth-input[aria-invalid="true"] { border-color: rgb(248 113 113); }
+  .auth-input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(248 113 113 / 0.18); }
+  .auth-input[readonly] { cursor: progress; color: rgb(71 85 105); }
+  .auth-field-icon { color: rgb(148 163 184); transition: color 0.18s ease; }
+  .auth-field:focus-within .auth-field-icon { color: var(--brand-primary); }
+
+  .auth-reveal { color: rgb(100 116 139); transition: color 0.15s ease, background-color 0.15s ease; }
+  .auth-reveal:hover { color: rgb(15 23 42); background-color: rgb(241 245 249); }
+  .auth-reveal:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 1px; }
+
+  .auth-link { color: var(--brand-primary); border-radius: 0.375rem; transition: opacity 0.15s ease; }
+  .auth-link:hover { opacity: 0.8; text-decoration: underline; text-underline-offset: 3px; }
+  .auth-link:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
+
+  .auth-submit {
+    position: relative;
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 0.875rem;
+    padding: 0.85rem 1rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--brand-on-primary);
+    background: linear-gradient(135deg, var(--brand-primary), var(--brand-primary-hover, var(--brand-primary)));
+    box-shadow: 0 12px 26px -12px rgb(var(--brand-primary-rgb, 79 70 229) / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.18);
+    transition: transform 0.16s ease, box-shadow 0.2s ease, filter 0.2s ease, opacity 0.2s ease;
+  }
+  .auth-submit:hover:not(:disabled) {
+    transform: translateY(-1px);
+    filter: brightness(1.04) saturate(1.05);
+    box-shadow: 0 16px 32px -14px rgb(var(--brand-primary-rgb, 79 70 229) / 0.65), inset 0 1px 0 rgb(255 255 255 / 0.22);
+  }
+  .auth-submit:active:not(:disabled) { transform: translateY(0) scale(0.985); }
+  .auth-submit:focus-visible { outline: 3px solid rgb(var(--brand-primary-rgb, 79 70 229) / 0.45); outline-offset: 2px; }
+  .auth-submit:disabled { cursor: not-allowed; }
+  /* Disabled because a field is empty: visibly so. Busy or done: full colour. */
+  .auth-submit[data-state="empty"] { opacity: 0.5; filter: saturate(0.6); box-shadow: none; }
+  .auth-submit[data-state="busy"],
+  .auth-submit[data-state="success"] { cursor: progress; }
+  /* A sheen that crosses the button on hover. */
+  .auth-submit::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.25) 50%, transparent 70%);
+    transform: translateX(-110%);
+    transition: transform 0.7s ease;
+    pointer-events: none;
+  }
+  .auth-submit:hover:not(:disabled)::after { transform: translateX(110%); }
+  /* A progress line along the bottom while a sign-in is in flight. */
+  .auth-submit[data-state="busy"]::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.85), transparent);
+    animation: auth-progress 1.1s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  .auth-card { box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 30px 70px -32px rgb(15 23 42 / 0.35); }
+
+  .auth-skeleton {
+    background: linear-gradient(90deg, rgb(226 232 240), rgb(241 245 249), rgb(226 232 240));
+    background-size: 200% 100%;
+    animation: auth-shimmer 1.4s ease-in-out infinite;
+  }
+  .auth-skeleton-dark {
+    background: linear-gradient(90deg, rgb(255 255 255 / 0.08), rgb(255 255 255 / 0.16), rgb(255 255 255 / 0.08));
+    background-size: 200% 100%;
+  }
+
+  .auth-grid {
+    background-image:
+      linear-gradient(to right, rgb(148 163 184 / 0.14) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(148 163 184 / 0.14) 1px, transparent 1px);
+    background-size: 44px 44px;
+    -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, #000 20%, transparent 75%);
+    mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, #000 20%, transparent 75%);
+  }
+  .auth-grid-dark {
+    background-image:
+      linear-gradient(to right, rgb(255 255 255 / 0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(255 255 255 / 0.05) 1px, transparent 1px);
+  }
+
+  .auth-blob { position: absolute; border-radius: 9999px; filter: blur(72px); will-change: transform; }
+  .auth-blob-a { animation: auth-float-a 24s ease-in-out infinite; }
+  .auth-blob-b { animation: auth-float-b 30s ease-in-out infinite; }
+  .auth-blob-c { animation: auth-float-a 36s ease-in-out infinite reverse; }
+
+  /* Entrance. Content is never left hidden: the start state lasts one short run. */
+  .auth-rise { animation: auth-rise 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .auth-blob-a, .auth-blob-b, .auth-blob-c, .auth-rise, .auth-skeleton, .auth-submit[data-state="busy"]::before { animation: none; }
+    .auth-submit, .auth-submit::after, .auth-input { transition: none; }
+  }
+}

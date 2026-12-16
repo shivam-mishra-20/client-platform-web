@@ -34,6 +34,7 @@ import {
 import {
   DEFAULT_BRAND,
   brandTokens,
+  inkOn,
   luminance,
   normalizeHex,
   readableOn,
@@ -74,6 +75,7 @@ const SERVER_MODULES = [
 
 const SERVER_PERMISSIONS = [
   'users.read', 'users.create', 'users.update', 'users.delete', 'users.invite',
+  'registrations.review', 'guardians.manage',
   'roles.read', 'roles.create', 'roles.update', 'roles.delete',
   'students.read', 'students.create', 'students.update', 'students.delete', 'students.import',
   'teachers.read', 'teachers.create', 'teachers.update', 'teachers.delete',
@@ -88,6 +90,7 @@ const SERVER_PERMISSIONS = [
   'homework.read', 'homework.manage', 'materials.read', 'materials.manage',
   'doubts.read', 'doubts.respond', 'courses.read', 'courses.manage',
   'leaves.read', 'leaves.approve', 'announcements.read', 'announcements.manage',
+  'holidays.manage', 'eod.review', 'notifications.send', 'enquiries.manage',
   'analytics.read', 'reports.read', 'reports.export',
   'org.read', 'org.settings', 'org.branding', 'org.integrations',
   'audit.read', 'ai.generate', 'ai.read',
@@ -238,8 +241,19 @@ function main() {
     modules: ['cbt', 'exams', 'results', 'attendance', 'materials'],
     permissions: STUDENT_PERMISSIONS,
   };
-  const studentNav = visible(studentCtx, STUDENT_NAV_GATES);
-  eq('all four student tabs survive the real student role', studentNav.length, 4);
+  // The student nav is checked with timetables switched on as well (the
+  // app-management assertions below keep the context they were written for).
+  const studentNavCtx = { ...studentCtx, modules: [...studentCtx.modules, 'scheduling'] };
+  const studentNav = visible(studentNavCtx, STUDENT_NAV_GATES);
+  eq('all five student tabs survive the real student role', studentNav.length, 5);
+  // Each new page is hidden exactly when the server would refuse its API.
+  const noScheduling = visible(studentCtx, STUDENT_NAV_GATES);
+  check('no scheduling module → no Timetable tab', !noScheduling.some((g) => g.href === '/dashboard/student/schedule'));
+  const noAttendance = visible(
+    { ...studentNavCtx, modules: studentNavCtx.modules.filter((m) => m !== 'attendance') },
+    STUDENT_NAV_GATES,
+  );
+  check('no attendance module → no Attendance tab', !noAttendance.some((g) => g.href === '/dashboard/student/attendance'));
 
   // ── What keeps a student out of app-management ───────────────────────────
   // The ROLE does, not these gates: every page under /dashboard/admin is

@@ -7,12 +7,24 @@ import { useMemo } from "react";
 import { useTenant } from "@/lib/tenant/context";
 import { visible } from "@/lib/tenant/access";
 import { gateForHref } from "@/lib/tenant/registry";
+import { useSession } from "@/lib/useSession";
+import { useBrand } from "@/lib/useBrand";
+import { signOut } from "@/lib/auth";
+import BrandMark from "@/components/brand/BrandMark";
 
 interface AppSidebarProps {
   onClose?: () => void;
 }
 
-const MENU_ITEMS = [
+type MenuItem = { name: string; href: string; icon: string };
+type MenuSection = { category: string; items: MenuItem[]; platformOwnedOnly?: boolean };
+
+/**
+ * The LEGACY experience's App Management — the entries it has always had. It
+ * has no "Institute" section: that manages an organization through the
+ * organization system's API, which the legacy system does not have.
+ */
+const LEGACY_MENU: MenuSection[] = [
   {
     category: "Overview",
     items: [{ name: "Dashboard", href: "/dashboard/admin/app-management", icon: "HomeIcon" }],
@@ -38,7 +50,7 @@ const MENU_ITEMS = [
   },
   {
     /**
-     * Content served to people who are NOT enrolled at Abhigyan Gurukul.
+     * Content served to people who are NOT enrolled at the institute.
      * Kept as its own category rather than folded into Academics, because the
      * audience is the distinction that matters: everything under Academics is
      * batch- and class-scoped to enrolled students, everything here is public.
@@ -70,6 +82,76 @@ const MENU_ITEMS = [
   },
 ];
 
+/**
+ * An ORGANIZATION's App Management: its administrator's whole application.
+ *
+ * Every academic tool the old admin panel held is here (Assessments), and no
+ * platform tool is: no Firebase sync, no EPUB automation, no QuestMl ingest.
+ * Attendance is absent because today it is the legacy owner's biometric
+ * integration, which the server refuses to every other organization — offering
+ * it would offer an error. Public Learning is the platform's own catalogue, so
+ * it appears only for the platform's own organization.
+ */
+const ORGANIZATION_MENU: MenuSection[] = [
+  {
+    category: "Overview",
+    items: [{ name: "Dashboard", href: "/dashboard/admin/app-management", icon: "HomeIcon" }],
+  },
+  {
+    category: "Institute",
+    items: [
+      { name: "Organization settings", href: "/dashboard/admin/app-management/organization", icon: "CogIcon" },
+      { name: "Subscription & billing", href: "/dashboard/admin/app-management/subscription", icon: "CreditCardIcon" },
+      { name: "Design Studio", href: "/dashboard/admin/app-management/design-studio", icon: "SwatchIcon" },
+      { name: "Parent requests", href: "/dashboard/admin/app-management/parent-requests", icon: "ShieldCheckIcon" },
+    ],
+  },
+  {
+    category: "People",
+    items: [
+      { name: "Users", href: "/dashboard/admin/app-management/users", icon: "UsersIcon" },
+      { name: "Registrations", href: "/dashboard/admin/app-management/registrations", icon: "ShieldCheckIcon" },
+    ],
+  },
+  {
+    category: "Assessments",
+    items: [
+      { name: "Exams", href: "/dashboard/admin/app-management/exams", icon: "ClipboardIcon" },
+      { name: "Question bank", href: "/dashboard/admin/app-management/question-bank", icon: "DatabaseIcon" },
+      { name: "Create paper", href: "/dashboard/admin/app-management/create-paper", icon: "DocumentTextIcon" },
+      { name: "Question papers", href: "/dashboard/admin/app-management/papers", icon: "DocumentReportIcon" },
+      { name: "Smart import", href: "/dashboard/admin/app-management/smart-import", icon: "UploadIcon" },
+      { name: "AI guidance", href: "/dashboard/admin/app-management/ai-guidance", icon: "SparklesIcon" },
+    ],
+  },
+  {
+    category: "Academics",
+    items: [
+      { name: "Courses", href: "/dashboard/admin/app-management/courses", icon: "BookOpenIcon" },
+      { name: "Batches", href: "/dashboard/admin/app-management/batches", icon: "UsersIcon" },
+      { name: "Resources", href: "/dashboard/admin/app-management/resources", icon: "DatabaseIcon" },
+    ],
+  },
+  {
+    category: "Operations",
+    items: [
+      { name: "Schedule", href: "/dashboard/admin/app-management/schedule", icon: "CalendarIcon" },
+      { name: "Leaves", href: "/dashboard/admin/app-management/leaves", icon: "CalendarIcon" },
+      { name: "Holidays", href: "/dashboard/admin/app-management/holidays", icon: "CalendarIcon" },
+      { name: "EOD Reports", href: "/dashboard/admin/app-management/eod", icon: "DocumentTextIcon" },
+    ],
+  },
+  {
+    category: "Insights",
+    items: [{ name: "Analytics", href: "/dashboard/admin/app-management/analytics", icon: "ChartBarIcon" }],
+  },
+  {
+    category: "Public Learning",
+    platformOwnedOnly: true,
+    items: [{ name: "Tests & Series", href: "/dashboard/admin/app-management/public-tests", icon: "ClipboardIcon" }],
+  },
+];
+
 // Icon component with modern stroke styling
 const Icon = ({ name, className }: { name: string; className?: string }) => {
   switch (name) {
@@ -89,32 +171,44 @@ const Icon = ({ name, className }: { name: string; className?: string }) => {
     case "ClockIcon": return <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.75} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>;
     case "SupportIcon": return <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.75} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M16.712 4.33a9.027 9.027 0 011.652 1.306c.51.51.944 1.064 1.306 1.652M16.712 4.33l-3.448 4.138m3.448-4.138a9.014 9.014 0 00-9.424 0M19.67 7.288l-4.138 3.448m4.138-3.448a9.014 9.014 0 010 9.424m-4.138-5.976a3.736 3.736 0 00-.88-1.388 3.737 3.737 0 00-1.388-.88m2.268 2.268a3.765 3.765 0 010 2.528m-2.268-4.796a3.765 3.765 0 00-2.528 0m4.796 4.796c-.181.506-.475.982-.88 1.388a3.736 3.736 0 01-1.388.88m2.268-2.268l4.138 3.448m0 0a9.027 9.027 0 01-1.306 1.652 9.027 9.027 0 01-1.652 1.306m0 0l-3.448-4.138m3.448 4.138a9.014 9.014 0 01-9.424 0m5.976-4.138a3.765 3.765 0 01-2.528 0m0 0a3.736 3.736 0 01-1.388-.88 3.737 3.737 0 01-.88-1.388m2.268 2.268L7.288 19.67m0 0a9.024 9.024 0 01-1.652-1.306 9.027 9.027 0 01-1.306-1.652m0 0l4.138-3.448M4.33 16.712a9.014 9.014 0 010-9.424m4.138 5.976a3.765 3.765 0 010-2.528m0 0c.181-.506.475-.982.88-1.388a3.736 3.736 0 011.388-.88m-2.268 2.268L4.33 7.288m6.406 1.18L7.288 4.33m0 0a9.024 9.024 0 00-1.652 1.306A9.025 9.025 0 004.33 7.288" /></svg>;
     case "ClipboardIcon": return <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.75} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" /></svg>;
+    case "UploadIcon": return <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.75} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" /></svg>;
+    case "SwatchIcon": return <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.75} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M4.098 19.902a3.75 3.75 0 005.304 0l6.401-6.402M6.75 21A3.75 3.75 0 013 17.25V4.125C3 3.504 3.504 3 4.125 3h5.25c.621 0 1.125.504 1.125 1.125v4.072M6.75 21a3.75 3.75 0 003.75-3.75V8.197M6.75 21h13.125c.621 0 1.125-.504 1.125-1.125v-5.25c0-.621-.504-1.125-1.125-1.125h-4.072M10.5 8.197l2.88-2.88c.438-.439 1.15-.439 1.59 0l3.712 3.713c.44.44.44 1.152 0 1.59l-2.879 2.88M6.75 17.25h.008v.008H6.75v-.008z" /></svg>;
+    case "SparklesIcon": return <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.75} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" /></svg>;
     default: return null;
   }
 };
 
 export default function AppSidebar({ onClose }: AppSidebarProps) {
   const tenant = useTenant();
+  const session = useSession();
+  const brand = useBrand();
+  const pathname = usePathname();
+  const isOrganization = session.source === "console";
+  const platformOwned = Boolean(
+    (tenant.context?.organization as { isPlatformOwned?: boolean } | null | undefined)?.isPlatformOwned,
+  );
 
   // ── Module- and permission-driven sections ────────────────────────────────
   // Each entry keeps its own gate in `lib/tenant/registry.ts`, and a whole
   // CATEGORY disappears when nothing inside it survives — an "Operations"
   // heading over an empty list reads as a rendering bug, not as a plan
-  // boundary.
-  //
-  // Nothing is filtered when no context has resolved, which is Abhigyan's
-  // deployment today: every entry that was here before is still here.
+  // boundary. Nothing is listed until the session is known, so an
+  // organization's administrator never glimpses the legacy entries.
   const sections = useMemo(() => {
-    return MENU_ITEMS.map((section) => ({
-      ...section,
-      items: visible(
-        tenant.context,
-        section.items.map((item) => ({ ...item, ...(gateForHref(item.href) ?? {}) })),
-      ),
-    })).filter((section) => section.items.length > 0);
-  }, [tenant.context]);
-
-  const pathname = usePathname();
+    if (!session.ready) return [];
+    const menu = isOrganization
+      ? ORGANIZATION_MENU.filter((section) => !section.platformOwnedOnly || platformOwned)
+      : LEGACY_MENU;
+    return menu
+      .map((section) => ({
+        ...section,
+        items: visible(
+          tenant.context,
+          section.items.map((item) => ({ ...item, ...(gateForHref(item.href) ?? {}) })),
+        ),
+      }))
+      .filter((section) => section.items.length > 0);
+  }, [tenant.context, session.ready, isOrganization, platformOwned]);
 
   // Up to two initials from the organization's name; "AM" when there is no
   // organization, which is exactly what this badge showed before.
@@ -130,54 +224,75 @@ export default function AppSidebar({ onClose }: AppSidebarProps) {
     return initials || "AM";
   }, [tenant.organizationName]);
 
+  // The institute's own colours for the selected entry: its soft tint behind,
+  // its contrast-safe ink for the text, so a light brand colour stays legible.
+  const activeStyle = (active: boolean): React.CSSProperties | undefined =>
+    isOrganization && active ? { background: "var(--brand-soft)", color: "var(--brand-ink)" } : undefined;
+  // A section's own pages count as "here" too (e.g. /organization?tab=…).
+  const isActiveHref = (href: string) =>
+    pathname === href || (isOrganization && href !== "/dashboard/admin/app-management" && Boolean(pathname?.startsWith(`${href}/`)));
+
   return (
-    <motion.div 
+    <motion.div
       initial={{ x: -10, opacity: 0 }}
       animate={{ x: 0, opacity: 1 }}
       className="w-72 bg-white/80 backdrop-blur-xl border-r border-slate-200/50 flex-shrink-0 flex flex-col h-screen shadow-xl shadow-slate-200/50"
+      data-testid="app-sidebar"
+      data-experience={isOrganization ? "organization" : "legacy"}
     >
       {/* Header */}
-      <div className="p-5 border-b border-slate-100">
+      <div className="relative p-5 border-b border-slate-100">
+        {isOrganization ? <span aria-hidden="true" className="bg-brand-gradient absolute inset-x-0 top-0 h-1" /> : null}
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            {/* The navbar is deliberately hidden in this section (it has its own
-                layout), which left it as the one place an administrator could
-                work all day without seeing whose institute they were in. The
-                monogram and the second line now come from the organization. */}
-            <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg overflow-hidden"
-              style={{
-                background: "linear-gradient(to bottom right, var(--brand-primary), var(--brand-secondary))",
-              }}
-            >
-              {tenant.branding.logoUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={tenant.branding.logoUrl}
-                  alt={tenant.organizationName ?? "Logo"}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <span
-                  className="text-sm font-bold"
-                  style={{ color: "var(--brand-on-primary)" }}
-                >
-                  {monogram}
-                </span>
-              )}
+          {isOrganization ? (
+            <div className="flex min-w-0 items-center gap-3">
+              <BrandMark name={brand.name} logoUrl={brand.logoUrl} isOrganization={brand.isOrganization} size={40} />
+              <div className="min-w-0">
+                <h2 className="truncate text-[15px] font-semibold text-slate-900" data-testid="brand-name">
+                  {brand.name}
+                </h2>
+                <p className="text-xs text-slate-500">App Management</p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-lg font-bold text-slate-800">App Mgmt</h2>
-              <p className="text-xs text-slate-400" data-testid="brand-name">
-                {tenant.organizationName ?? "Control Center"}
-              </p>
+          ) : (
+            <div className="flex items-center gap-3">
+              {/* The navbar is deliberately hidden in this section (it has its own
+                  layout), which left it as the one place an administrator could
+                  work all day without seeing whose institute they were in. The
+                  monogram and the second line now come from the organization. */}
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg overflow-hidden"
+                style={{
+                  background: "linear-gradient(to bottom right, var(--brand-primary), var(--brand-secondary))",
+                }}
+              >
+                {tenant.branding.logoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={tenant.branding.logoUrl}
+                    alt={tenant.organizationName ?? "Logo"}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="text-sm font-bold" style={{ color: "var(--brand-on-primary)" }}>
+                    {monogram}
+                  </span>
+                )}
+              </div>
+              <div>
+                <h2 className="text-lg font-bold text-slate-800">App Mgmt</h2>
+                <p className="text-xs text-slate-400" data-testid="brand-name">
+                  {tenant.organizationName ?? "Control Center"}
+                </p>
+              </div>
             </div>
-          </div>
-          
+          )}
+
           {/* Close button for mobile */}
-          <button 
+          <button
             onClick={onClose}
             className="lg:hidden p-2 rounded-lg hover:bg-slate-100 transition-colors"
+            aria-label="Close menu"
           >
             <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -189,47 +304,51 @@ export default function AppSidebar({ onClose }: AppSidebarProps) {
       {/* Navigation - Scrollable */}
       <nav className="flex-1 px-3 py-4 space-y-6 overflow-y-auto">
         {sections.map((section, sectionIndex) => (
-          <motion.div 
+          <motion.div
             key={section.category}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: sectionIndex * 0.1 }}
+            transition={{ delay: sectionIndex * 0.05 }}
           >
             <p className="px-3 text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">
               {section.category}
             </p>
             <ul className="space-y-1">
               {section.items.map((item) => {
-                const isActive = pathname === item.href;
+                const isActive = isActiveHref(item.href);
+                const tone = isActive
+                  ? isOrganization
+                    ? ""
+                    : "bg-gradient-to-r from-emerald-500/10 to-teal-500/10 text-emerald-700"
+                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900";
                 return (
                   <li key={item.name}>
-                    <Link href={item.href} onClick={onClose}>
+                    <Link href={item.href} onClick={onClose} aria-current={isActive ? "page" : undefined} className="block rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary)]">
                       <motion.span
                         whileHover={{ x: 4 }}
                         whileTap={{ scale: 0.98 }}
-                        className={`
-                          relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200
-                          ${
-                            isActive
-                              ? "bg-gradient-to-r from-emerald-500/10 to-teal-500/10 text-emerald-700"
-                              : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                          }
-                        `}
+                        style={activeStyle(isActive)}
+                        className={"relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 " + tone + (isOrganization && isActive ? " font-semibold" : "")}
                       >
-                        {isActive && (
+                        {isActive && !isOrganization && (
                           <motion.div
                             layoutId="activeIndicator"
                             className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-gradient-to-b from-emerald-500 to-teal-500 rounded-full"
                           />
                         )}
-                        <Icon 
-                          name={item.icon} 
-                          className={`w-5 h-5 ${isActive ? "text-emerald-600" : "text-slate-400"}`} 
+                        {isActive && isOrganization && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-1/2 -translate-y-1/2 h-6 w-1 rounded-r-full"
+                            style={{ background: "linear-gradient(to bottom, var(--brand-primary), var(--brand-secondary))" }}
+                          />
+                        )}
+                        <Icon
+                          name={item.icon}
+                          className={"w-5 h-5 " + (isActive ? (isOrganization ? "" : "text-emerald-600") : "text-slate-400")}
                         />
                         <span>{item.name}</span>
-                        {isActive && (
-                          <div className="ml-auto w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        )}
+                        {isActive && !isOrganization && <div className="ml-auto w-1.5 h-1.5 rounded-full bg-emerald-500" />}
                       </motion.span>
                     </Link>
                   </li>
@@ -242,17 +361,34 @@ export default function AppSidebar({ onClose }: AppSidebarProps) {
 
       {/* Footer */}
       <div className="p-4 border-t border-slate-100 bg-slate-50/50">
-        <Link href="/dashboard/admin">
-          <motion.span 
-            whileHover={{ x: -4 }}
-            className="flex items-center gap-2 text-sm text-slate-500 hover:text-slate-800 transition-colors px-3 py-2 rounded-lg hover:bg-white"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-            </svg>
-            Back to Main Admin
-          </motion.span>
-        </Link>
+        {isOrganization ? (
+          <div className="flex items-center justify-between gap-3 px-1">
+            <div className="min-w-0 leading-tight">
+              <p className="truncate text-sm font-medium text-slate-800">{session.name ?? "Administrator"}</p>
+              <p className="truncate text-xs text-slate-500">{session.email ?? "Administrator"}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => signOut()}
+              className="flex-none rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 ring-1 ring-slate-200 hover:bg-white hover:text-slate-900"
+              data-testid="sign-out"
+            >
+              Sign out
+            </button>
+          </div>
+        ) : (
+          <Link href="/dashboard/admin">
+            <motion.span
+              whileHover={{ x: -4 }}
+              className="flex items-center gap-2 text-sm text-slate-500 hover:text-slate-800 transition-colors px-3 py-2 rounded-lg hover:bg-white"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+              </svg>
+              Back to Main Admin
+            </motion.span>
+          </Link>
+        )}
       </div>
     </motion.div>
   );

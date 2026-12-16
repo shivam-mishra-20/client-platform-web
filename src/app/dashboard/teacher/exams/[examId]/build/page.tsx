@@ -124,7 +124,8 @@ export default function ExamBuilderPage() {
     if (!exam?.classLevel) return;
     (async () => {
       try {
-        const res = (await apiFetch(`/ai/questions/class/${exam.classLevel}?limit=500`)) as {
+        // withShared: the institute's questions plus the shared question bank.
+        const res = (await apiFetch(`/ai/questions/class/${exam.classLevel}?limit=500&withShared=1`)) as {
           success: boolean;
           data: { questions: Question[] };
         };

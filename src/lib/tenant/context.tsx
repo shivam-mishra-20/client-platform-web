@@ -35,10 +35,13 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { apiFetch } from "../api";
-import { applyBranding } from "./branding";
+import { applyBranding, type ApplyBrandingOptions } from "./branding";
 import { forgetOrgHint, rememberOrgHint } from "./orgHint";
+import { getAccountSource, readToken as readSessionToken } from "../session";
+import { LEGACY_PROFILE, PLATFORM_PROFILE } from "../brand";
 import {
   gateDecision,
   isWritable,
@@ -95,18 +98,34 @@ export interface TenantContextValue {
   locale: { timezone: string; currency: string; language: string };
 }
 
-const TenantCtx = createContext<TenantContextValue | null>(null);
+/**
+ * The provider publishes two values: what is known now (`live`), and what the
+ * server rendered (`initial`: nothing known yet). See `useTenant` for why a
+ * component that is still hydrating must be given the second.
+ */
+const TenantCtx = createContext<{ live: TenantContextValue; initial: TenantContextValue } | null>(null);
 
 function readToken(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = localStorage.getItem("accessToken");
-    if (!raw || raw === "null" || raw === "undefined" || !raw.trim()) return null;
-    return raw;
-  } catch {
-    return null;
-  }
+  return readSessionToken();
 }
+
+/**
+ * Organization and public screens: an organization's own branding, or — when
+ * it has none, or none is known — a neutral palette and the platform's name.
+ * Never the legacy source's.
+ */
+const NEUTRAL: ApplyBrandingOptions = {
+  palette: "neutral",
+  fallbackTitle: PLATFORM_PROFILE.title,
+  fallbackFavicon: null,
+};
+
+/** A legacy session: the original palette, title and icon, as it always had. */
+const LEGACY: ApplyBrandingOptions = {
+  palette: "legacy",
+  fallbackTitle: LEGACY_PROFILE.title,
+  fallbackFavicon: LEGACY_PROFILE.faviconUrl,
+};
 
 /** A short, stable key for a token — the whole JWT is long and needless here. */
 function cacheKey(token: string): string {
@@ -169,6 +188,53 @@ function publishState(state: TenantState): void {
   document.documentElement.setAttribute("data-tenant-state", state);
 }
 
+function buildValue(
+  context: TenantContextPayload | null,
+  publicOrg: TenantOrganization | null,
+  loading: boolean,
+  error: string | null,
+  load: () => Promise<void>,
+): TenantContextValue {
+  const configuration = context?.configuration ?? {};
+  // The authenticated organization when there is one, the pre-auth one
+  // otherwise. Never both — a token replaces the public payload entirely.
+  const org = context?.organization ?? publicOrg;
+  const localeSource = org?.locale ?? configuration.policy?.locale ?? {};
+
+  return {
+    context,
+    loading,
+    error,
+    refresh: load,
+
+    organizationName: org?.branding?.appName || org?.name || null,
+    branding: org?.branding ?? {},
+    isTenantResolved: Boolean(org?.id),
+
+    moduleState: (key) => moduleDecision(context?.modules, key),
+    hasModule: (key) => permits(moduleDecision(context?.modules, key)),
+    permissionState: (permission) => permissionDecision(context?.permissions, permission),
+    can: (permission) => permits(permissionDecision(context?.permissions, permission)),
+    gate: (g) => gateDecision(context, g),
+    allows: (g) => permits(gateDecision(context, g)),
+    writable: isWritable(context),
+
+    // `null`, not `[]`, when unresolved. A consumer has to be able to tell
+    // "this organization has no rooms" from "nobody has told me yet", because
+    // only the second one may fall back to a built-in list.
+    classLevels: configuration.classLevels?.length ? configuration.classLevels : null,
+    subjects: configuration.subjects?.length ? configuration.subjects : null,
+    rooms: configuration.rooms?.length ? configuration.rooms : null,
+    batches: configuration.batches?.length ? configuration.batches : null,
+    policy: configuration.policy ?? null,
+    locale: {
+      timezone: localeSource.timezone || DEFAULT_LOCALE.timezone,
+      currency: localeSource.currency || DEFAULT_LOCALE.currency,
+      language: localeSource.language || DEFAULT_LOCALE.language,
+    },
+  };
+}
+
 export function TenantProvider({ children }: { children: React.ReactNode }) {
   const [context, setContext] = useState<TenantContextPayload | null>(null);
   // The pre-authentication organization, from `/api/org/branding`. Held apart
@@ -186,6 +252,22 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     if (typeof window === "undefined") return;
     const token = readToken();
 
+    if (token && getAccountSource() === "legacy") {
+      // ── A legacy session ───────────────────────────────────────────────────
+      // The legacy system has no organizations: nothing to resolve, and no
+      // reason to ask its production API for an endpoint it may not serve on
+      // every page load. Gates stay permissive (no context), which is exactly
+      // how the legacy screens have always run.
+      clearCache();
+      setContext(null);
+      setPublicOrg(null);
+      setError(null);
+      applyBranding(null, null, LEGACY);
+      publishState("legacy");
+      setLoading(false);
+      return;
+    }
+
     if (!token) {
       publishState("loading");
       // ── Pre-authentication ───────────────────────────────────────────────
@@ -199,12 +281,12 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
         const res = (await apiFetch("/org/branding")) as PublicBrandingPayload;
         const org = (res?.organization ?? null) as TenantOrganization | null;
         setPublicOrg(org);
-        applyBranding(org?.branding, org?.name);
+        applyBranding(org?.branding, org?.name, NEUTRAL);
         if (org?.slug) rememberOrgHint(org.slug);
         publishState(org ? "resolved" : "legacy");
       } catch {
         setPublicOrg(null);
-        applyBranding(null);
+        applyBranding(null, null, NEUTRAL);
         publishState("legacy");
       } finally {
         setLoading(false);
@@ -219,7 +301,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       // until the network answers: a cached copy is a good guess, not an
       // authority, and anything waiting for the real answer should keep waiting.
       setContext(cached);
-      applyBranding(cached.organization?.branding, cached.organization?.name);
+      applyBranding(cached.organization?.branding, cached.organization?.name, NEUTRAL);
       setLoading(false);
     }
 
@@ -231,17 +313,18 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       setPublicOrg(null);
       setError(null);
       writeCache(token, payload);
-      applyBranding(payload.organization?.branding, payload.organization?.name);
+      applyBranding(payload.organization?.branding, payload.organization?.name, NEUTRAL);
       publishState(payload.organization?.id ? "resolved" : "legacy");
-      // Remembered so the NEXT visit's login screen is branded before anyone
-      // has typed anything.
-      if (payload.organization?.slug) rememberOrgHint(payload.organization.slug);
+      // Deliberately NOT remembered as the next sign-in screen's hint: once
+      // this session ends, whoever uses the browser next must not see this
+      // account's institute. A sign-in screen is branded only by its address
+      // (the Host, or an institute's own `?org=` link).
     } catch (e) {
       // A failed context load must not break the application. Without a payload
       // every gate reads UNKNOWN and therefore permits, which is precisely the
       // pre-tenancy behaviour.
       setError(e instanceof Error ? e.message : "Failed to load organization context");
-      if (!cached) applyBranding(null);
+      if (!cached) applyBranding(null, null, NEUTRAL);
       // A failed load is indistinguishable from api-legacy as far as the gates
       // are concerned: nothing is known, so nothing is denied.
       publishState("legacy");
@@ -261,6 +344,27 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     // Same tab: dispatched by login()/logout(). Other tabs: the storage event.
     window.addEventListener(AUTH_CHANGED_EVENT, bump);
     const onStorage = (e: StorageEvent) => {
+      // A different ACCOUNT (or none) in another tab: this tab's screens,
+      // in-memory data and API base all belong to the old one, so start over.
+      // Compared by account id, not by value: pages rewrite `user` with fresh
+      // profile fields all the time, and a token rotating changes neither.
+      const idOf = (raw: string | null) => {
+        try {
+          const u = JSON.parse(raw ?? "null") as { id?: string; _id?: string } | null;
+          return u?.id ?? u?._id ?? null;
+        } catch {
+          return null;
+        }
+      };
+      // The API base too: every request this tab builds was addressed at load.
+      if (
+        (e.key === "user" && idOf(e.oldValue) !== idOf(e.newValue)) ||
+        (e.key === "accountSource" && e.oldValue !== e.newValue) ||
+        (e.key === "accountApiBase" && e.oldValue !== e.newValue)
+      ) {
+        window.location.reload();
+        return;
+      }
       if (e.key === "accessToken") bump();
     };
     window.addEventListener("storage", onStorage);
@@ -270,48 +374,12 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const value = useMemo<TenantContextValue>(() => {
-    const configuration = context?.configuration ?? {};
-    // The authenticated organization when there is one, the pre-auth one
-    // otherwise. Never both — a token replaces the public payload entirely.
-    const org = context?.organization ?? publicOrg;
-    const localeSource = org?.locale ?? configuration.policy?.locale ?? {};
+  const live = useMemo(() => buildValue(context, publicOrg, loading, error, load), [context, publicOrg, loading, error, load]);
+  // Exactly what the server rendered: no context, no public organization, loading.
+  const initial = useMemo(() => buildValue(null, null, true, null, load), [load]);
+  const holder = useMemo(() => ({ live, initial }), [live, initial]);
 
-    return {
-      context,
-      loading,
-      error,
-      refresh: load,
-
-      organizationName: org?.branding?.appName || org?.name || null,
-      branding: org?.branding ?? {},
-      isTenantResolved: Boolean(org?.id),
-
-      moduleState: (key) => moduleDecision(context?.modules, key),
-      hasModule: (key) => permits(moduleDecision(context?.modules, key)),
-      permissionState: (permission) => permissionDecision(context?.permissions, permission),
-      can: (permission) => permits(permissionDecision(context?.permissions, permission)),
-      gate: (g) => gateDecision(context, g),
-      allows: (g) => permits(gateDecision(context, g)),
-      writable: isWritable(context),
-
-      // `null`, not `[]`, when unresolved. A consumer has to be able to tell
-      // "this organization has no rooms" from "nobody has told me yet", because
-      // only the second one may fall back to a built-in list.
-      classLevels: configuration.classLevels?.length ? configuration.classLevels : null,
-      subjects: configuration.subjects?.length ? configuration.subjects : null,
-      rooms: configuration.rooms?.length ? configuration.rooms : null,
-      batches: configuration.batches?.length ? configuration.batches : null,
-      policy: configuration.policy ?? null,
-      locale: {
-        timezone: localeSource.timezone || DEFAULT_LOCALE.timezone,
-        currency: localeSource.currency || DEFAULT_LOCALE.currency,
-        language: localeSource.language || DEFAULT_LOCALE.language,
-      },
-    };
-  }, [context, publicOrg, loading, error, load]);
-
-  return <TenantCtx.Provider value={value}>{children}</TenantCtx.Provider>;
+  return <TenantCtx.Provider value={holder}>{children}</TenantCtx.Provider>;
 }
 
 /**
@@ -322,9 +390,34 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
  * the provider, and the correct behaviour for "no tenant information" is
  * already "behave as before" — so that is what it does.
  */
+const neverChanges = () => () => {};
+
+/**
+ * True once this component has hydrated (or when it mounts on the client after
+ * hydration); false on the server and DURING hydration.
+ *
+ * `useSyncExternalStore` reads the server snapshot while hydrating and
+ * re-renders with the client one straight after, which is exactly the
+ * guarantee needed below — and a component first mounted later (a client-side
+ * navigation) reads `true` at once, so nothing flashes.
+ */
+function useHydrated(): boolean {
+  return useSyncExternalStore(neverChanges, () => true, () => false);
+}
+
 export function useTenant(): TenantContextValue {
-  const value = useContext(TenantCtx);
-  if (value) return value;
+  const holder = useContext(TenantCtx);
+  // ── Hydration ────────────────────────────────────────────────────────────
+  // Next hydrates a route segment whenever its code arrives, which can be
+  // AFTER the root providers have run their effects — by then this provider
+  // may hold the cached organization. A segment hydrating with that value
+  // renders the institute's monogram where the server rendered the neutral
+  // mark, and React reports "server rendered text didn't match the client"
+  // (seen on the dashboard's loading screen and the App Management sidebar).
+  // While a component hydrates it therefore gets what the server had, and the
+  // real value one render later.
+  const hydrated = useHydrated();
+  if (holder) return hydrated ? holder.live : holder.initial;
   return {
     context: null,
     loading: false,
@@ -387,6 +480,6 @@ export function notifyAuthChanged(): void {
 export function resetTenantState(): void {
   clearCache();
   forgetOrgHint();
-  applyBranding(null);
+  applyBranding(null, null, NEUTRAL);
   notifyAuthChanged();
 }

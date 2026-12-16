@@ -42,4 +42,14 @@ export declare function contrastRatio(a: string, b: string): number;
 export declare function shade(hex: string, amount: number): string;
 /** `#a3b18a` -> `163 177 138`, for `rgb(var(--x) / 0.1)` alpha compositing. */
 export declare function rgbTriplet(hex: string): string;
+/**
+ * Mix `b` into `a`. `amount` is how much of `b`: 0 is `a`, 1 is `b`.
+ *
+ * Invalid input returns `a` unchanged rather than NaN, because a colour token
+ * that is `#NaNNaNNaN` renders as nothing at all. The same arithmetic as the
+ * mobile app's `lib/design/palette.ts`, which the design resolver relies on.
+ */
+export declare function mix(a: string, b: string, amount: number): string;
+/** `#RRGGBB` + alpha → `rgba()`. */
+export declare function alpha(hex: string, a: number): string;
 //# sourceMappingURL=color.d.ts.map

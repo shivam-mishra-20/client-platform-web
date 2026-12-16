@@ -1,11 +1,10 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import Protected from "../../../components/Protected";
-import { API_ORIGIN } from "@/lib/api";
 import { useSearchParams, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import TeacherDashboardHome from "@/components/teacher/TeacherDashboardHome";
-import TeacherQuestionBank from "@/components/teacher/TeacherQuestionBank";
+import TeacherBankTab from "@/components/teacher/TeacherBankTab";
 import TeacherExams from "@/components/teacher/TeacherExams";
 import AIQuestionGenerator from "@/components/teacher/AIQuestionGenerator";
 import SmartQuestionImport from "@/components/teacher/SmartQuestionImport";
@@ -245,32 +244,8 @@ export default function TeacherDashboardPage() {
   const router = useRouter();
   const [currentTab, setCurrentTab] = useState<Tab>("dashboard");
   const [isLoading, setIsLoading] = useState(true);
-  //const [reviewCount, setReviewCount] = useState<number>(0);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const data = await fetch(
-          `${API_ORIGIN}`,
-          {
-            headers: {
-              Authorization: `Bearer ${
-                localStorage.getItem("accessToken") || ""
-              }`,
-            },
-          }
-        );
-        if (data.ok) {
-          //const j = await data.json();
-          //setReviewCount(j.total || 0);
-        } else {
-          //setReviewCount(0);
-        }
-      } catch {
-        //setReviewCount(0);
-      }
-    })();
-  }, []);
+  // A request that sent this session's bearer token to the API origin's root
+  // on every visit, and whose answer was never read, was removed here.
 
   // Ensure a default tab is always present in URL
   useEffect(() => {
@@ -310,7 +285,7 @@ export default function TeacherDashboardPage() {
       content = <CreateExamFlow />;
       break;
     case "bank":
-      content = <TeacherQuestionBank />;
+      content = <TeacherBankTab />;
       break;
     case "exams":
       content = <TeacherExams />;

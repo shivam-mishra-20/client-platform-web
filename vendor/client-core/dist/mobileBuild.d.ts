@@ -77,6 +77,30 @@ export declare function isLoopbackHost(host: string): boolean;
 export declare function slugifyOrgName(name: string): string;
 /** How strictly a configuration is judged. */
 export type MobileBuildProfile = 'development' | 'preview' | 'production';
+/**
+ * The profiles an operator may actually choose, and what they mean.
+ *
+ * `development` is absent on purpose. It tolerates a missing API address and a
+ * `pending:` organization id — states that exist only while an institute is
+ * half-provisioned — and an installable artifact produced from one of those is
+ * an app that cannot reach anything, handed to somebody as though it could.
+ *
+ * `preview` is the internal-testing build: it still refuses a loopback address
+ * and a pending id, so every rule that catches a real mistake stays on. The
+ * single rule it relaxes is the transport one, which is what lets a tester
+ * point a build at a server on the office network that has no certificate.
+ */
+export declare const SELECTABLE_BUILD_PROFILES: readonly ["production", "preview"];
+export type SelectableBuildProfile = (typeof SELECTABLE_BUILD_PROFILES)[number];
+/**
+ * Read a profile from an untrusted string.
+ *
+ * Falls back to `production` rather than throwing, and `production` is the
+ * STRICTEST of the two — so a malformed value, a stale client or a typo can
+ * only ever tighten the rules. A parser that defaulted the other way would let
+ * a query string relax them.
+ */
+export declare function parseBuildProfile(value: unknown): SelectableBuildProfile;
 export interface MobileBuildIssue {
     field: string;
     message: string;
@@ -152,4 +176,137 @@ export declare const RECONCILED_FIELDS: (keyof MobileBuildIdentity)[];
  * conflict.
  */
 export declare function reconcileMobileBuild(organization: MobileBuildIdentity, build: MobileBuildIdentity): MobileBuildMismatch[];
+/**
+ * The app experience an organization defines for itself.
+ *
+ * ── Why this is here and not in each client ─────────────────────────────────
+ * Three things have to agree about what an institute's app looks like: the
+ * BUILD (which bakes it into a binary), the APP (which renders it before any
+ * network call), and the ADMIN PREVIEW (which promises an administrator what
+ * their users will see). A preview that resolves defaults differently from the
+ * build is a promise the product does not keep, and it is the kind of drift
+ * nobody notices until an institute complains that the app is not what they
+ * configured.
+ *
+ * So there is one resolver, in the file that is already mirrored byte-for-byte
+ * into `@platform/client-core` and checked by `npm run safety:mobile-rules`.
+ * The build reads it here, the app reads the mirror, and the admin preview
+ * asks this server rather than re-implementing it.
+ *
+ * ── What an organization owns, and what it does not ─────────────────────────
+ * It owns its IDENTITY and its ATMOSPHERE: name, logo, the accent colours, the
+ * glow behind the glass, the words on the sign-in screen, which roles may
+ * register.
+ *
+ * It does not own legibility. Surfaces and body text are fixed by the platform
+ * — see the note in the app's `branding.ts`. An institute choosing its accent
+ * is branding; an institute choosing its body-text colour is an accessibility
+ * incident with a support ticket attached. The semantic states (success,
+ * warning, danger) ARE overridable, because they are accents too, but they
+ * fall back to values chosen for contrast rather than to the brand colour.
+ */
+/** Every colour an organization may set. All optional; all defaulted. */
+export interface BrandPalette {
+    primaryColor?: string | null;
+    secondaryColor?: string | null;
+    accentColor?: string | null;
+    /** The dark base the pre-auth gradient resolves to. */
+    backgroundColor?: string | null;
+    /** Native splash background. Distinct from `backgroundColor` on purpose:
+     *  one is a launch image, the other is the app's own atmosphere. */
+    splashBackgroundColor?: string | null;
+    successColor?: string | null;
+    warningColor?: string | null;
+    dangerColor?: string | null;
+}
+/** The words on the screens a person sees before they have an account. */
+export interface BrandAuthCopy {
+    welcomeTitle?: string | null;
+    welcomeSubtitle?: string | null;
+    loginMessage?: string | null;
+    registerMessage?: string | null;
+    supportEmail?: string | null;
+    supportPhone?: string | null;
+}
+export type BrandRole = 'student' | 'teacher' | 'parent';
+export declare const BRAND_ROLES: readonly BrandRole[];
+/**
+ * Roles that the PLATFORM can actually authenticate today.
+ *
+ * All three, as of 2026-09-23. `parent` became supported when the backend
+ * gained what it needs: a `parent` user role, a tenant-scoped GuardianLink
+ * between a parent and each ward, ward matching by institute-issued student
+ * code plus the ward's registered phone, administrator verification before any
+ * access, and a default-deny guard that confines a parent token to the parent
+ * endpoints (core/guardians, middlewares/authMiddleware).
+ *
+ * Removing a role from this list turns it off everywhere at once: the mobile
+ * role selector, the admin editor and the preview all read it.
+ */
+export declare const SUPPORTED_AUTH_ROLES: readonly BrandRole[];
+/** How someone gets an account. Mirrors what the server will actually do. */
+export type RegistrationPolicy = 'open' | 'approval' | 'invite';
+/** What an organization sets. Every field optional — this is a patch. */
+export interface BrandInput {
+    appName?: string | null;
+    shortName?: string | null;
+    tagline?: string | null;
+    palette?: BrandPalette | null;
+    authCopy?: BrandAuthCopy | null;
+    /**
+     * Roles the organization WANTS. Intersected with what works.
+     *
+     * Accepts the LIST form as well as the record, so a resolved `BrandConfig`
+     * can be fed straight back in. That is not a convenience: the build writes a
+     * resolved block into the organization's configuration file and the DEVICE
+     * re-resolves it on launch — `extra` is the one thing an attacker repacking
+     * an APK can edit, so the app will not render from it unchecked. Without the
+     * list form that second pass silently dropped every role but Student, and
+     * the Teacher tab disappeared on real builds while every test that resolved
+     * once still passed.
+     */
+    roles?: Partial<Record<BrandRole, boolean>> | readonly BrandRole[] | null;
+    registrationPolicy?: RegistrationPolicy | null;
+}
+/** The complete, validated answer. Every field present. */
+export interface BrandConfig {
+    appName: string;
+    shortName: string;
+    tagline: string;
+    palette: Required<{
+        [K in keyof BrandPalette]: string;
+    }>;
+    authCopy: {
+        welcomeTitle: string;
+        welcomeSubtitle: string;
+        loginMessage: string;
+        registerMessage: string;
+        supportEmail: string;
+        supportPhone: string;
+    };
+    /** Roles this organization enabled AND the platform can authenticate. */
+    roles: BrandRole[];
+    /** Roles it asked for that the platform cannot deliver yet. */
+    unsupportedRoles: BrandRole[];
+    registrationPolicy: RegistrationPolicy;
+}
+/**
+ * The neutral palette. Belongs to no customer.
+ *
+ * Shared with the app's `DEFAULT_BRAND`, which is why the values are repeated
+ * rather than imported: this module has no dependencies by design, and the
+ * drift check is what keeps the two honest.
+ */
+export declare const DEFAULT_PALETTE: Required<{
+    [K in keyof BrandPalette]: string;
+}>;
+/**
+ * Resolve an organization's brand input into the complete configuration.
+ *
+ * Pure, total and idempotent: the same input always produces the same output,
+ * missing fields become documented defaults rather than blanks, and resolving
+ * an already-resolved config changes nothing. That is what lets the build, the
+ * app and the preview run it independently and agree.
+ */
+export declare function resolveBrandConfig(input: BrandInput | null | undefined): BrandConfig;
 //# sourceMappingURL=mobileBuild.d.ts.map

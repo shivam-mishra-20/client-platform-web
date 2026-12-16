@@ -4,6 +4,7 @@ import Protected from "@/components/Protected";
 import DashboardHeader from "@/components/ui/dashboard-header";
 import { useRouter, useParams } from "next/navigation";
 import { apiFetch } from "@/lib/api";
+import { devLog } from "@/lib/devLog";
 import { motion, AnimatePresence } from "framer-motion";
 import Image from "next/image";
 import { toast } from "sonner";
@@ -101,9 +102,8 @@ export default function CourseDetailPage() {
 
   const fetchCourse = useCallback(async () => {
     try {
-      console.log("[Course Detail] Fetching course:", courseId);
+      devLog("[Course Detail] Fetching course:", courseId);
       const data = await apiFetch(`/courses/${courseId}`) as Course;
-      console.log("[Course Detail] Course data received:", data);
       setCourse(data);
     } catch (error) {
       console.error("Failed to fetch course", error);
@@ -185,7 +185,7 @@ export default function CourseDetailPage() {
   // Open edit course modal
   const openEditCourse = () => {
     if (course) {
-      console.log("[Course Edit] Opening edit modal for course:", course);
+      devLog("[Course Edit] Opening edit modal for course:", course._id);
       setCourseForm({
         title: course.title || "",
         description: course.description || "",
@@ -213,7 +213,7 @@ export default function CourseDetailPage() {
     
     setSaving(true);
     try {
-      console.log("[Course Edit] Saving course:", { courseId, courseForm });
+      devLog("[Course Edit] Saving course:", courseId);
       const updated = await apiFetch(`/courses/${courseId}`, {
         method: "PUT",
         body: JSON.stringify(courseForm),

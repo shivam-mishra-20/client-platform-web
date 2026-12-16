@@ -68,29 +68,10 @@ export type GeneratedQuestion = {
   // Add other fields as needed
 };
 
-export async function generateQuestionsFromText(payload: {
-  text: string;
-  subject?: string;
-  topic?: string;
-  difficulty?: string;
-  count?: number;
-}) {
-  return apiFetch("/ai/generate/text", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  }) as Promise<{ items: GeneratedQuestion[]; total: number }>;
-}
-
-export async function evaluateSubjective(payload: {
-  questionText: string;
-  studentAnswer: string;
-  rubric?: string;
-}) {
-  return apiFetch("/ai/evaluate/subjective", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
+// The /ai/generate/text and /ai/evaluate/subjective helpers were removed with
+// the unused AI Tools screen. Question generation in the app goes through
+// AIQuestionGenerator (/ai/ai-generate/*); subjective answers are graded on
+// submit by the server.
 
 // Papers (AI-generated question papers)
 export type CreatePaperPayload = {

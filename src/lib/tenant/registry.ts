@@ -67,6 +67,11 @@ export const TEACHER_NAV_GATES: NavGate[] = [
     anyPermission: ["questions.create"],
   },
   { href: "/dashboard/teacher?tab=exams", module: "exams", anyPermission: ["exams.read"] },
+  {
+    href: "/dashboard/teacher?tab=bank",
+    module: "questionBank",
+    anyPermission: ["questions.read"],
+  },
   { href: "/dashboard/teacher?tab=ai", module: "ai", anyPermission: ["ai.generate"] },
   {
     href: "/dashboard/teacher?tab=papers",
@@ -96,8 +101,11 @@ export const TEACHER_NAV_GATES: NavGate[] = [
 export const STUDENT_NAV_GATES: NavGate[] = [
   { href: "/dashboard/student?tab=exams", module: "cbt", anyPermission: ["exams.read"] },
   { href: "/dashboard/student?tab=progress", module: "results", anyPermission: ["attempts.read"] },
-  { href: "/dashboard/student?tab=practice", module: "cbt", anyPermission: ["exams.read"] },
   { href: "/dashboard/student?tab=results", module: "results", anyPermission: ["results.read"] },
+  // The same modules and permissions the server checks on /api/schedule/live
+  // and /api/attendance/my.
+  { href: "/dashboard/student/schedule", module: "scheduling", anyPermission: ["schedule.read"] },
+  { href: "/dashboard/student/attendance", module: "attendance", anyPermission: ["attendance.read"] },
 ];
 
 /** The app-management sidebar, keyed by the same `href` its entries carry. */
@@ -112,7 +120,8 @@ export const APP_MANAGEMENT_GATES: NavGate[] = [
   {
     href: "/dashboard/admin/app-management/registrations",
     module: "users",
-    anyPermission: ["users.create", "students.create"],
+    // What the server checks on /api/users/pending and approve/reject.
+    anyPermission: ["registrations.review"],
   },
 
   {
@@ -155,7 +164,39 @@ export const APP_MANAGEMENT_GATES: NavGate[] = [
     anyPermission: ["schedule.read"],
   },
   // Likewise: EOD reporting has no module of its own.
-  { href: "/dashboard/admin/app-management/eod", anyPermission: ["reports.read"] },
+  { href: "/dashboard/admin/app-management/eod", anyPermission: ["eod.review"] },
+  // The institute's own settings and its parent links. The server checks the
+  // same permissions on every call; these only decide what the sidebar offers.
+  // The academic tools an organization's administrator reaches only here (the
+  // old admin panel's tabs, which the legacy experience keeps).
+  { href: "/dashboard/admin/app-management/exams", module: "exams", anyPermission: ["exams.read"] },
+  {
+    href: "/dashboard/admin/app-management/question-bank",
+    module: "questionBank",
+    anyPermission: ["questions.read"],
+  },
+  {
+    href: "/dashboard/admin/app-management/create-paper",
+    module: "questionBank",
+    anyPermission: ["questions.create"],
+  },
+  { href: "/dashboard/admin/app-management/papers", module: "questionBank", anyPermission: ["questions.read"] },
+  {
+    href: "/dashboard/admin/app-management/smart-import",
+    module: "questionImport",
+    anyPermission: ["questions.import"],
+  },
+  { href: "/dashboard/admin/app-management/analytics", module: "analytics", anyPermission: ["analytics.read"] },
+  { href: "/dashboard/admin/app-management/ai-guidance", module: "ai", anyPermission: ["org.settings"] },
+
+  { href: "/dashboard/admin/app-management/organization", anyPermission: ["org.read"] },
+  // Reading the plan needs org.read; ordering, trials and cancelling need
+  // org.settings, which the server checks per call.
+  { href: "/dashboard/admin/app-management/subscription", anyPermission: ["org.read"] },
+  // Reading the studio needs org.read; saving and submitting need org.branding,
+  // which the server checks per call (capabilities() tells the page).
+  { href: "/dashboard/admin/app-management/design-studio", anyPermission: ["org.read"] },
+  { href: "/dashboard/admin/app-management/parent-requests", anyPermission: ["guardians.manage"] },
 
   {
     href: "/dashboard/admin/app-management/sync",

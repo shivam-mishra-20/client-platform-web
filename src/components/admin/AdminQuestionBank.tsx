@@ -2,7 +2,7 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import Image from "next/image";
-import { apiFetch, API_BASE } from "../../lib/api";
+import { apiFetch, API_BASE, authFetch } from "../../lib/api";
 import { Modal } from "../ui/modal";
 import { notify } from "../ui/toast";
 import { Skeleton } from "../ui/skeleton";
@@ -610,14 +610,11 @@ export default function AdminQuestionBank() {
 
       const base = API_BASE;
       const url = `${base}/ai/questions/class/${selectedClass}?${queryParams.toString()}`;
-      const token = typeof window !== "undefined" ? localStorage.getItem("accessToken") : null;
 
-      const res = await fetch(url, {
+      // authFetch attaches this session's token and renews it when expired.
+      const res = await authFetch(url, {
         signal: controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers: { "Content-Type": "application/json" },
         credentials: "include",
       });
 
@@ -708,9 +705,8 @@ export default function AdminQuestionBank() {
     async function fetchSubjects() {
       try {
         const base = API_BASE;
-        const token = typeof window !== "undefined" ? localStorage.getItem("accessToken") : null;
-        const res = await fetch(`${base}/ai/questions/class/${selectedClass}/filters`, {
-          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        const res = await authFetch(`${base}/ai/questions/class/${selectedClass}/filters`, {
+          headers: { "Content-Type": "application/json" },
           credentials: "include",
         });
         const data = (await res.json()) as { success: boolean; data: { subjects: string[]; boards: string[]; chapters: string[]; topics: string[]; sources: string[]; types: string[]; pyqYears?: number[]; pyqExams?: string[] } };
@@ -737,10 +733,9 @@ export default function AdminQuestionBank() {
     async function fetchCascaded() {
       try {
         const base = API_BASE;
-        const token = typeof window !== "undefined" ? localStorage.getItem("accessToken") : null;
         const qs = filters.subject ? `?subject=${encodeURIComponent(filters.subject)}` : "";
-        const res = await fetch(`${base}/ai/questions/class/${selectedClass}/filters${qs}`, {
-          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        const res = await authFetch(`${base}/ai/questions/class/${selectedClass}/filters${qs}`, {
+          headers: { "Content-Type": "application/json" },
           credentials: "include",
         });
         const data = (await res.json()) as { success: boolean; data: { chapters: string[]; topics: string[]; sources: string[]; types: string[] } };
@@ -856,12 +851,8 @@ export default function AdminQuestionBank() {
             API_BASE;
           const formData = new FormData();
           formData.append("image", pendingDiagramFile);
-          const resp = await fetch(`${base}/uploads/image`, {
+          const resp = await authFetch(`${base}/uploads/image`, {
             method: "POST",
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem("accessToken") || ""
-                }`,
-            },
             body: formData,
           });
           if (resp.ok) {

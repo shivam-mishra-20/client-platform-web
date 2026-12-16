@@ -5,9 +5,10 @@ import { Download, Save, Loader2, CheckCircle, Printer, X } from "lucide-react";
 import Image from "next/image";
 import { PaperFormData } from "../CreatePaperFlow";
 import { Button } from "../../ui/button";
-import { apiFetch, API_BASE } from "../../../lib/api";
+import { apiFetch, authFetch } from "../../../lib/api";
 import { notify } from "../../ui/toast";
 import { MathText } from "../../ui/MathText";
+import { useBrand } from "@/lib/useBrand";
 // Avoid SSR issues: dynamically import browser-only libs when needed
 // import html2pdf and file-saver inside handlers
 
@@ -25,7 +26,21 @@ interface WindowWithMathJax extends Window {
   };
 }
 
+/**
+ * Minutes from the free-text duration ("3 Hours", "90 mins", "1.5 hr"), or
+ * undefined when it does not say — the export then simply omits the time
+ * rather than guessing what a bare number meant.
+ */
+function durationMinutes(raw: string): number | undefined {
+  const match = raw.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)$/);
+  if (!match) return undefined;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return undefined;
+  return Math.round(match[2].startsWith("h") ? value * 60 : value);
+}
+
 export default function PaperPreview({ formData }: PaperPreviewProps) {
+  const brand = useBrand();
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState<"pdf" | "docx" | null>(null);
   const [savedPaperId, setSavedPaperId] = useState<string | null>(null);
@@ -52,41 +67,38 @@ export default function PaperPreview({ formData }: PaperPreviewProps) {
     return () => window.removeEventListener("resize", checkMobile);
   }, []);
 
-  // Wait for math rendering and fonts before snapshotting (PDF/Print)
-  const waitForMathLayout = async () => {
-    const win =
-      typeof window !== "undefined" ? (window as WindowWithMathJax) : undefined;
-    try {
-      // If MathJax is present anywhere, ensure a fresh typeset
-      if (win?.MathJax?.typesetPromise) {
-        await win.MathJax.typesetPromise!();
-      }
-    } catch {
-      // Non-fatal – proceed even if MathJax isn't available
-    }
-
-    // Wait for webfonts to be ready (important for KaTeX glyph metrics)
-    try {
-      type FontFaceSetLike = { ready?: Promise<void> };
-      const fontSet = (document as unknown as { fonts?: FontFaceSetLike })
-        .fonts;
-      if (fontSet?.ready) {
-        await fontSet.ready;
-      }
-    } catch {}
-
-    // Two animation frames to flush layout and paints
-    await new Promise<void>((r) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => r()))
-    );
-  };
-
   const calculateTotalMarks = () => {
     return formData.sections.reduce((total, section) => {
       return (
         total + section.selectedQuestions.length * section.marksPerQuestion
       );
     }, 0);
+  };
+
+  /**
+   * The paper exactly as this preview shows it, in the shape the backend's
+   * export reads. Explanations are left out: the preview is the students'
+   * paper, and the server prints any explanation it is given.
+   */
+  const paperForExport = () => {
+    const durationMins = durationMinutes(formData.duration || "3 Hours");
+    return {
+      examTitle: formData.examTitle,
+      subject: formData.subject,
+      totalMarks: calculateTotalMarks(),
+      ...(durationMins ? { meta: { durationMins } } : {}),
+      sections: formData.sections.map((section) => ({
+        title: section.title,
+        marksPerQuestion: section.marksPerQuestion,
+        instructions: section.instructions,
+        questions: section.selectedQuestions.map((q) => ({
+          text: q.text,
+          type: q.type,
+          options: q.options,
+          diagramUrl: (q as unknown as { diagramUrl?: string }).diagramUrl,
+        })),
+      })),
+    };
   };
 
   const handleSavePaper = async () => {
@@ -99,7 +111,7 @@ export default function PaperPreview({ formData }: PaperPreviewProps) {
         board: formData.board,
         date: formData.date,
         duration: formData.duration,
-        instituteName: formData.instituteName,
+        instituteName: formData.instituteName || brand.name,
         totalMarks: calculateTotalMarks(),
         sections: formData.sections.map((section) => ({
           title: section.title,
@@ -144,41 +156,31 @@ export default function PaperPreview({ formData }: PaperPreviewProps) {
     // Use setTimeout to make the operation non-blocking
     setTimeout(async () => {
       try {
-        const element = document.getElementById("paper-preview");
-        if (!element) {
-          throw new Error("Preview element not found");
-        }
-
         const fileName = `${formData.examTitle.replace(/[^a-z0-9]/gi, "_")}_${
           formData.className
         }_${formData.subject}`;
 
         if (format === "pdf") {
           try {
-            // Ensure math layout is final before sending HTML to server
-            await waitForMathLayout();
-
-            // Compose full HTML document including head so server Puppeteer can render correctly
-            const headHtml = document.head.innerHTML;
-            const base = `<base href="${location.origin}">`;
-            const fullHtml = `<!doctype html><html><head>${base}${headHtml}</head><body style="margin:0;background:#ffffff">${element.outerHTML}</body></html>`;
-
-            // POST to server API which will generate a PDF using Puppeteer
-            const apiBase = API_BASE;
-            const resp = await fetch(`${apiBase}/pdf`, {
+            // The backend's authenticated export (POST /papers/temp/export/pdf)
+            // renders the paper from its content — the server escapes the text
+            // and typesets the LaTeX itself. It is never handed a page of HTML
+            // to render.
+            const resp = await authFetch("/papers/temp/export/pdf", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                html: fullHtml,
-                filename: `${fileName}.pdf`,
-              }),
+              body: JSON.stringify({ paper: paperForExport() }),
             });
 
             if (!resp.ok) {
-              const text = await resp.text();
-              throw new Error(
-                `Server PDF generation failed: ${resp.status} ${text}`
-              );
+              let message = `Server PDF generation failed (${resp.status})`;
+              try {
+                const body = (await resp.json()) as { message?: unknown };
+                if (typeof body?.message === "string" && body.message.trim()) message = body.message;
+              } catch {
+                // not json
+              }
+              throw new Error(message);
             }
 
             const arrayBuffer = await resp.arrayBuffer();

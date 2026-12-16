@@ -40,7 +40,7 @@
  * config loader, in Express, and in a plain `tsc` test run.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RECONCILED_FIELDS = exports.PENDING_PREFIX = exports.SLUG_PATTERN = exports.LOOPBACK_PATTERN = exports.HEX_COLOR_PATTERN = exports.SCHEME_PATTERN = exports.PACKAGE_PATTERN = void 0;
+exports.DEFAULT_PALETTE = exports.SUPPORTED_AUTH_ROLES = exports.BRAND_ROLES = exports.RECONCILED_FIELDS = exports.SELECTABLE_BUILD_PROFILES = exports.PENDING_PREFIX = exports.SLUG_PATTERN = exports.LOOPBACK_PATTERN = exports.HEX_COLOR_PATTERN = exports.SCHEME_PATTERN = exports.PACKAGE_PATTERN = void 0;
 exports.isPendingValue = isPendingValue;
 exports.isValidPackageId = isValidPackageId;
 exports.isValidScheme = isValidScheme;
@@ -49,9 +49,11 @@ exports.isValidSlug = isValidSlug;
 exports.hostOfUrl = hostOfUrl;
 exports.isLoopbackHost = isLoopbackHost;
 exports.slugifyOrgName = slugifyOrgName;
+exports.parseBuildProfile = parseBuildProfile;
 exports.validateMobileIdentity = validateMobileIdentity;
 exports.mobileBuildStatus = mobileBuildStatus;
 exports.reconcileMobileBuild = reconcileMobileBuild;
+exports.resolveBrandConfig = resolveBrandConfig;
 /* ══════════════════════════════════════════════════════════════════════════
    Predicates — one definition each
    ══════════════════════════════════════════════════════════════════════════ */
@@ -116,6 +118,34 @@ function slugifyOrgName(name) {
         .replace(/-+/g, '-')
         .replace(/^-|-$/g, '')
         .slice(0, 60);
+}
+/**
+ * The profiles an operator may actually choose, and what they mean.
+ *
+ * `development` is absent on purpose. It tolerates a missing API address and a
+ * `pending:` organization id — states that exist only while an institute is
+ * half-provisioned — and an installable artifact produced from one of those is
+ * an app that cannot reach anything, handed to somebody as though it could.
+ *
+ * `preview` is the internal-testing build: it still refuses a loopback address
+ * and a pending id, so every rule that catches a real mistake stays on. The
+ * single rule it relaxes is the transport one, which is what lets a tester
+ * point a build at a server on the office network that has no certificate.
+ */
+exports.SELECTABLE_BUILD_PROFILES = ['production', 'preview'];
+/**
+ * Read a profile from an untrusted string.
+ *
+ * Falls back to `production` rather than throwing, and `production` is the
+ * STRICTEST of the two — so a malformed value, a stale client or a typo can
+ * only ever tighten the rules. A parser that defaulted the other way would let
+ * a query string relax them.
+ */
+function parseBuildProfile(value) {
+    const text = String(value ?? '').trim().toLowerCase();
+    return exports.SELECTABLE_BUILD_PROFILES.includes(text)
+        ? text
+        : 'production';
 }
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
 /**
@@ -199,8 +229,8 @@ function validateMobileIdentity(input, profile = 'production') {
         if (profile === 'production' && /^http:\/\//i.test(apiBaseUrl)) {
             fail('apiBaseUrl', 'A production build must use https.');
         }
-        if (!/\/api$/.test(apiBaseUrl)) {
-            fail('apiBaseUrl', `"${apiBaseUrl}" should end with /api — the suffix is part of the base, not something the client appends.`);
+        if (!/\/(?:platform-)?api$/.test(apiBaseUrl)) {
+            fail('apiBaseUrl', `"${apiBaseUrl}" should end with /platform-api (or /api on a host that serves only the platform) — the suffix is part of the base, not something the client appends.`);
         }
     }
     // ── Assets ───────────────────────────────────────────────────────────────
@@ -263,5 +293,139 @@ function reconcileMobileBuild(organization, build) {
         }
     }
     return mismatches;
+}
+exports.BRAND_ROLES = ['student', 'teacher', 'parent'];
+/**
+ * Roles that the PLATFORM can actually authenticate today.
+ *
+ * All three, as of 2026-09-23. `parent` became supported when the backend
+ * gained what it needs: a `parent` user role, a tenant-scoped GuardianLink
+ * between a parent and each ward, ward matching by institute-issued student
+ * code plus the ward's registered phone, administrator verification before any
+ * access, and a default-deny guard that confines a parent token to the parent
+ * endpoints (core/guardians, middlewares/authMiddleware).
+ *
+ * Removing a role from this list turns it off everywhere at once: the mobile
+ * role selector, the admin editor and the preview all read it.
+ */
+exports.SUPPORTED_AUTH_ROLES = ['student', 'teacher', 'parent'];
+/**
+ * The neutral palette. Belongs to no customer.
+ *
+ * Shared with the app's `DEFAULT_BRAND`, which is why the values are repeated
+ * rather than imported: this module has no dependencies by design, and the
+ * drift check is what keeps the two honest.
+ */
+exports.DEFAULT_PALETTE = {
+    primaryColor: '#4F46E5',
+    secondaryColor: '#0EA5E9',
+    accentColor: '#1E293B',
+    backgroundColor: '#05070C',
+    splashBackgroundColor: '#05070C',
+    successColor: '#059669',
+    warningColor: '#D97706',
+    dangerColor: '#DC2626',
+};
+function colour(value, fallback) {
+    const candidate = text(value);
+    if (!candidate)
+        return fallback;
+    const hex = candidate.startsWith('#') ? candidate : '#' + candidate;
+    // Expanded here rather than left short, so every consumer receives the same
+    // six-digit form and nothing downstream has to handle both.
+    if (/^#[0-9a-fA-F]{3}$/.test(hex)) {
+        return ('#' + hex[1] + hex[1] + hex[2] + hex[2] + hex[3] + hex[3]).toUpperCase();
+    }
+    return exports.HEX_COLOR_PATTERN.test(hex) ? hex.toUpperCase() : fallback;
+}
+/**
+ * Trim, collapse whitespace and cap.
+ *
+ * Copy reaches a phone screen, so length is a layout concern rather than a
+ * validation one — a 400-character tagline is not invalid, it is a broken
+ * screen. Capping is the honest fix; refusing would just move the problem to
+ * an administrator who cannot see why.
+ */
+function line(value, max, fallback = '') {
+    const cleaned = text(value).replace(/\s+/g, ' ');
+    if (!cleaned)
+        return fallback;
+    return cleaned.length > max ? cleaned.slice(0, max).trimEnd() : cleaned;
+}
+/** A short form of the name, for a tab bar or a mark. */
+function shortenName(name) {
+    const words = name.split(/\s+/).filter(Boolean);
+    if (words.length <= 1)
+        return name;
+    // Two words is already short; more than two and the first two carry it.
+    return words.length === 2 ? name : words.slice(0, 2).join(' ');
+}
+/**
+ * Resolve an organization's brand input into the complete configuration.
+ *
+ * Pure, total and idempotent: the same input always produces the same output,
+ * missing fields become documented defaults rather than blanks, and resolving
+ * an already-resolved config changes nothing. That is what lets the build, the
+ * app and the preview run it independently and agree.
+ */
+function resolveBrandConfig(input) {
+    const source = input ?? {};
+    const appName = line(source.appName, 60, 'Learning Platform');
+    const tagline = line(source.tagline, 90);
+    const p = source.palette ?? {};
+    const palette = {
+        primaryColor: colour(p.primaryColor, exports.DEFAULT_PALETTE.primaryColor),
+        secondaryColor: colour(p.secondaryColor, exports.DEFAULT_PALETTE.secondaryColor),
+        accentColor: colour(p.accentColor, exports.DEFAULT_PALETTE.accentColor),
+        backgroundColor: colour(p.backgroundColor, exports.DEFAULT_PALETTE.backgroundColor),
+        splashBackgroundColor: colour(p.splashBackgroundColor, 
+        // Falls back to the app background rather than to a constant: an
+        // institute that set one dark base meant both, and a launch image in a
+        // different black than the screen it hands over to is a visible seam.
+        colour(p.backgroundColor, exports.DEFAULT_PALETTE.splashBackgroundColor)),
+        successColor: colour(p.successColor, exports.DEFAULT_PALETTE.successColor),
+        warningColor: colour(p.warningColor, exports.DEFAULT_PALETTE.warningColor),
+        dangerColor: colour(p.dangerColor, exports.DEFAULT_PALETTE.dangerColor),
+    };
+    const c = source.authCopy ?? {};
+    // Closed unless the organization opened it. Public registration writes new
+    // accounts into a tenant, so it is something an institute switches ON — an
+    // organization that never answered the question must not be taking sign-ups
+    // because a default answered it for them.
+    const registrationPolicy = source.registrationPolicy === 'open' || source.registrationPolicy === 'approval'
+        ? source.registrationPolicy
+        : 'invite';
+    const authCopy = {
+        // The default names the institute rather than the product. "Welcome to
+        // Client Platform" is the single most damaging string a white-label app
+        // can ship, and the way it ships is as a fallback nobody reviewed.
+        welcomeTitle: line(c.welcomeTitle, 70, appName ? `Welcome to ${appName}` : 'Welcome'),
+        welcomeSubtitle: line(c.welcomeSubtitle, 140, 'Your classes, exams and results — all in one place.'),
+        loginMessage: line(c.loginMessage, 140, 'Sign in to continue.'),
+        registerMessage: line(c.registerMessage, 140, registrationPolicy === 'invite'
+            ? 'Accounts here are created by your institute.'
+            : 'Create your account to get started.'),
+        supportEmail: line(c.supportEmail, 120),
+        supportPhone: line(c.supportPhone, 40),
+    };
+    const asked = source.roles ?? {};
+    const wants = (role) => Array.isArray(asked)
+        ? asked.includes(role)
+        : asked[role] === true;
+    // Student is not optional, and this is the line that enforces it rather
+    // than the comment that used to. An app whose organization switched off
+    // every role has nobody who can sign in, and producing that silently is
+    // worse than ignoring one setting.
+    const requested = exports.BRAND_ROLES.filter((role) => role === 'student' || wants(role));
+    return {
+        appName,
+        shortName: line(source.shortName, 24, shortenName(appName)),
+        tagline,
+        palette,
+        authCopy,
+        roles: requested.filter((role) => exports.SUPPORTED_AUTH_ROLES.includes(role)),
+        unsupportedRoles: requested.filter((role) => !exports.SUPPORTED_AUTH_ROLES.includes(role)),
+        registrationPolicy,
+    };
 }
 //# sourceMappingURL=mobileBuild.js.map

@@ -126,7 +126,8 @@ export default function QuickCreateExamForm({ onCreated, onCancel }: Props) {
     setSubjectsLoading(true);
     (async () => {
       try {
-        const res = (await apiFetch(`/ai/questions/class/${classLevel}/filters`)) as {
+        // withShared: subjects from the institute's questions and the shared question bank.
+        const res = (await apiFetch(`/ai/questions/class/${classLevel}/filters?withShared=1`)) as {
           success: boolean;
           data: { subjects: string[] };
         };

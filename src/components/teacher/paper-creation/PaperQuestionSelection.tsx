@@ -136,12 +136,19 @@ export default function PaperQuestionSelection({
     )
       return "case_study";
 
-    // Fallback by underlying type
-    if (["mcq", "truefalse", "fill", "integer", "assertionreason"].includes(t))
+    // Fallback by underlying type. The shared bank's types: mcq,
+    // multi_select (one or more correct), integer (numerical), short, long.
+    if (
+      ["mcq", "multi_select", "mcq-multi", "msq", "truefalse", "fill", "integer", "numerical", "assertionreason"].includes(t)
+    )
       return "objective";
-    if (t === "long") return "long";
+    if (t === "long" || t === "long_answer") return "long";
     if (t === "case_study" || t === "case" || t === "case-study")
       return "case_study";
+    // Short answers worth 1–2 marks are the one-line / two-sentence kind.
+    const marks = Number((q as unknown as { marks?: unknown }).marks);
+    if ((t === "short" || t === "short_answer") && Number.isFinite(marks) && marks > 0 && marks <= 2)
+      return "very_short";
     // Default
     return "short";
   }
@@ -195,9 +202,11 @@ export default function PaperQuestionSelection({
       const allTopics: Topic[] = [];
 
       for (const chapter of formData.selectedChapters) {
+        // withShared: the institute's topics plus the shared question bank's.
         const params = new URLSearchParams({
           subject: formData.subject,
           class: formData.className,
+          withShared: "1",
         });
 
         if (formData.board) {
@@ -263,7 +272,9 @@ export default function PaperQuestionSelection({
         const params = new URLSearchParams({
           subject: formData.subject,
           chapter: chapter,
-          // No limit = fetch all questions
+          // No limit = fetch all questions; withShared: the institute's own
+          // questions plus the shared question bank (with its diagrams).
+          withShared: "1",
         });
 
         // Add class and board filters if available

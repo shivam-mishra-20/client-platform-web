@@ -1,7 +1,8 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { apiFetch } from "../../lib/api";
+import { apiFetch, authFetch } from "../../lib/api";
+import { useClassLevels } from "../../lib/tenant/context";
 import { Modal } from "../ui/modal";
 import { notify } from "../ui/toast";
 //import { Table, THead, TBody, TR, TH, TD } from "../ui/table";
@@ -75,7 +76,22 @@ const typeLabels = {
   fill: "Fill in the Blank",
 };
 
-export default function TeacherQuestionBank() {
+/**
+ * The general (non class-wise) question bank.
+ *
+ * Exams are built from the class-wise bank (/ai/questions/class/:class), so a
+ * question kept here cannot be put in a class exam. With `legacy`, this view
+ * lists those older questions, stops adding new ones here, and offers
+ * "Copy to class bank" so each can be moved to where exams can use it.
+ */
+export default function TeacherQuestionBank({ legacy = false }: { legacy?: boolean } = {}) {
+  const classLevels = useClassLevels([]);
+  const classOptions = classLevels.length
+    ? classLevels.map((level) => ({ value: level.key, label: level.label }))
+    : ["6", "7", "8", "9", "10", "11", "12"].map((c) => ({ value: c, label: `Class ${c}` }));
+  const [copyTarget, setCopyTarget] = useState<Question | null>(null);
+  const [copyClass, setCopyClass] = useState("");
+  const [copying, setCopying] = useState(false);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
@@ -119,20 +135,31 @@ export default function TeacherQuestionBank() {
     ],
   });
 
+  // Only the newest request may update the list: typing fires one per key, and
+  // an older, slower response must not overwrite the current search's.
+  const loadSeq = React.useRef(0);
   const load = React.useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     try {
-      const data = (await apiFetch(
-        `/exams/questions${query ? `?q=${encodeURIComponent(query)}` : ""}`
-      )) as { items: Question[]; total: number };
-      setQuestions(data.items || []);
+      // `legacy` lists the general `Question` collection — where this screen's
+      // create/edit/delete have always written — which the default listing
+      // (imported + class banks) never showed.
+      const params = new URLSearchParams();
+      if (legacy) params.set("bank", "general");
+      if (query) params.set("q", query);
+      const qs = params.toString();
+      const data = (await apiFetch(`/exams/questions${qs ? `?${qs}` : ""}`)) as { items: Question[]; total: number };
+      if (seq === loadSeq.current) setQuestions(data.items || []);
     } catch {
-      setQuestions([]);
-      notify.error("Failed to load questions");
+      if (seq === loadSeq.current) {
+        setQuestions([]);
+        notify.error("Failed to load questions");
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [query]);
+  }, [query, legacy]);
 
   useEffect(() => {
     load();
@@ -197,6 +224,52 @@ export default function TeacherQuestionBank() {
       notify.error((e as Error).message || "Save failed");
     } finally {
       setSaving(false);
+    }
+  }
+
+  /**
+   * Save a copy of a general-bank question into a class bank, through the same
+   * endpoint every class-bank write uses — so the server's checks (subject,
+   * correct answer marked) apply exactly as for a new question. The original
+   * stays here; nothing is deleted.
+   */
+  async function copyToClassBank() {
+    if (!copyTarget || !copyClass) return;
+    const subject = copyTarget.tags?.subject?.trim();
+    if (!subject) {
+      notify.error("Add a subject to this question (Edit) before copying it.");
+      return;
+    }
+    setCopying(true);
+    try {
+      const result = (await apiFetch(`/ai/save-questions`, {
+        method: "POST",
+        body: JSON.stringify({
+          questions: [
+            {
+              text: copyTarget.text,
+              type: copyTarget.type,
+              subject,
+              topic: copyTarget.tags?.topic || undefined,
+              difficulty: copyTarget.tags?.difficulty || "medium",
+              class: copyClass,
+              options: (copyTarget.options || []).map((o) => ({ text: o.text, isCorrect: !!o.isCorrect })),
+              explanation: copyTarget.explanation || undefined,
+              source: "Manual",
+            },
+          ],
+        }),
+      })) as { data?: { saved?: number } };
+      if ((result?.data?.saved ?? 0) > 0) {
+        notify.success(`Copied to the Class ${copyClass} bank — it can now be used in class exams.`);
+        setCopyTarget(null);
+      } else {
+        notify.error("Not copied: the class bank already has this question, or it is missing required details.");
+      }
+    } catch (e) {
+      notify.error((e as Error).message || "Copy failed");
+    } finally {
+      setCopying(false);
     }
   }
 
@@ -328,13 +401,13 @@ export default function TeacherQuestionBank() {
         notify.error("Add some questions to the draft first");
         return;
       }
-      const base = process.env.NEXT_PUBLIC_API_BASE_URL || "";
-      const res = await fetch(`${base}/api/papers/temp/export/doc`, {
+      // Relative: resolved against this session's API base, namespace
+      // included. It was built from the raw environment value plus "/api",
+      // which doubled the namespace and ignored which system the session
+      // belongs to.
+      const res = await authFetch("/papers/temp/export/doc", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${localStorage.getItem("accessToken") || ""}`,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ paper: draftPaper }),
       });
       if (!res.ok) throw new Error("Export failed");
@@ -369,7 +442,7 @@ export default function TeacherQuestionBank() {
           animate={{ opacity: 1, x: 0 }}
           className="text-3xl font-bold text-gray-900 mb-2"
         >
-          Question Bank
+          {legacy ? "Older questions" : "Question Bank"}
         </motion.h1>
         <motion.p
           initial={{ opacity: 0, x: -20 }}
@@ -377,8 +450,20 @@ export default function TeacherQuestionBank() {
           transition={{ delay: 0.1 }}
           className="text-gray-600"
         >
-          Manage and organize your exam questions
+          {legacy
+            ? "Questions saved in the general bank before exams moved to class-wise banks"
+            : "Manage and organize your exam questions"}
         </motion.p>
+        {legacy && (
+          <div className="mt-4 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+            <p>
+              Exams for a class can only use questions from that class&apos;s bank. Use{" "}
+              <strong>Copy to class bank</strong> on any question below to make it available in the exam
+              builder. New questions are added in the class question bank.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Actions Bar */}
@@ -397,15 +482,17 @@ export default function TeacherQuestionBank() {
             className="w-full pl-10 pr-4 py-3 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all"
           />
         </div>
-        <motion.button
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.98 }}
-          onClick={onCreate}
-          className="px-6 py-3 rounded-xl bg-primary text-white text-sm font-medium flex items-center gap-2 hover:bg-primary/90 transition-colors shadow-sm"
-        >
-          <Plus className="w-4 h-4" />
-          New Question
-        </motion.button>
+        {!legacy && (
+          <motion.button
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            onClick={onCreate}
+            className="px-6 py-3 rounded-xl bg-primary text-white text-sm font-medium flex items-center gap-2 hover:bg-primary/90 transition-colors shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            New Question
+          </motion.button>
+        )}
       </motion.div>
 
       {/* Imported Questions Browser */}
@@ -681,6 +768,18 @@ export default function TeacherQuestionBank() {
                       </td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-1">
+                          {legacy && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCopyTarget(q);
+                                setCopyClass("");
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-medium text-primary border border-primary/30 hover:bg-primary/10 rounded-lg transition-colors whitespace-nowrap"
+                            >
+                              Copy to class bank
+                            </button>
+                          )}
                           <motion.button
                             whileHover={{ scale: 1.1 }}
                             whileTap={{ scale: 0.9 }}
@@ -999,6 +1098,57 @@ export default function TeacherQuestionBank() {
               placeholder="Provide an explanation for the correct answer..."
             />
           </motion.div>
+        </div>
+      </Modal>
+
+      {/* Copy an older question into a class bank */}
+      <Modal
+        title="Copy to class bank"
+        open={!!copyTarget}
+        onOpenChange={(next) => {
+          if (!next) setCopyTarget(null);
+        }}
+        footer={
+          <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={() => setCopyTarget(null)}
+              className="px-4 py-2 rounded-lg border border-gray-200 text-sm text-gray-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={copyToClassBank}
+              disabled={!copyClass || copying}
+              className="px-4 py-2 rounded-lg bg-primary text-white text-sm font-medium disabled:opacity-50"
+            >
+              {copying ? "Copying…" : "Copy"}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-gray-700 line-clamp-3">{copyTarget?.text}</p>
+          <label className="block text-sm font-medium text-gray-700" htmlFor="copy-class">
+            Class bank
+          </label>
+          <select
+            id="copy-class"
+            value={copyClass}
+            onChange={(e) => setCopyClass(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm"
+          >
+            <option value="">Select a class</option>
+            {classOptions.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-gray-500">
+            The original stays here. The copy keeps its subject, topic, difficulty, options and correct answer.
+          </p>
         </div>
       </Modal>
     </motion.div>

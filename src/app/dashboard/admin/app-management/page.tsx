@@ -8,6 +8,8 @@ import { apiFetch } from "@/lib/api";
 import { useTenant } from "@/lib/tenant/context";
 import { visible } from "@/lib/tenant/access";
 import { gateForHref } from "@/lib/tenant/registry";
+import { useSession } from "@/lib/useSession";
+import OrganizationDashboard from "@/components/admin/app-management/OrganizationDashboard";
 
 // Quick Action Card
 const QuickAction = ({ 
@@ -175,7 +177,88 @@ const QUICK_ACTIONS = [
   },
 ];
 
+/**
+ * An organization administrator's shortcuts: the academic and institute work
+ * that is theirs, and none of the platform tools (no Firebase sync, no EPUB
+ * automation) — those belong to the legacy experience and are refused to other
+ * organizations by the server anyway.
+ */
+const ORGANIZATION_QUICK_ACTIONS = [
+  QUICK_ACTIONS[0], // Pending Registrations
+  QUICK_ACTIONS[1], // User Management
+  {
+    title: "Exams",
+    description: "Create and publish exams",
+    href: "/dashboard/admin/app-management/exams",
+    color: "bg-sky-100",
+    icon: (
+      <svg className="w-5 h-5 text-sky-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+      </svg>
+    ),
+  },
+  {
+    title: "Question Bank",
+    description: "Write and organise questions",
+    href: "/dashboard/admin/app-management/question-bank",
+    color: "bg-fuchsia-100",
+    icon: (
+      <svg className="w-5 h-5 text-fuchsia-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+    ),
+  },
+  {
+    title: "Create Paper",
+    description: "Build a printable paper",
+    href: "/dashboard/admin/app-management/create-paper",
+    color: "bg-lime-100",
+    icon: (
+      <svg className="w-5 h-5 text-lime-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+      </svg>
+    ),
+  },
+  ...QUICK_ACTIONS.slice(2, 8), // courses, resources, batches, schedule, leaves, holidays
+  {
+    title: "Organization",
+    description: "Profile, branding and settings",
+    href: "/dashboard/admin/app-management/organization",
+    color: "bg-slate-100",
+    icon: (
+      <svg className="w-5 h-5 text-slate-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+      </svg>
+    ),
+  },
+];
+
+/**
+ * An organization's administrator gets their institute's dashboard; a legacy
+ * session keeps the App Management home it has always had, unchanged.
+ */
 export default function AppManagementPage() {
+  const session = useSession();
+  if (!session.ready) {
+    return (
+      <Protected requiredRole="admin">
+        <main className="p-4 sm:p-6 lg:p-8" aria-busy="true">
+          <div className="h-40 animate-pulse rounded-3xl bg-white/70" />
+        </main>
+      </Protected>
+    );
+  }
+  if (session.source === "console") {
+    return (
+      <Protected requiredRole="admin">
+        <OrganizationDashboard />
+      </Protected>
+    );
+  }
+  return <LegacyAppManagementPage />;
+}
+
+function LegacyAppManagementPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [counts, setCounts] = useState<{
@@ -274,7 +357,9 @@ export default function AppManagementPage() {
   // The same gate table drives both, so the two cannot drift apart.
   const tenant = useTenant();
 
-  const quickActions = QUICK_ACTIONS;
+  const session = useSession();
+  const isOrganization = session.source === "console";
+  const quickActions = isOrganization ? ORGANIZATION_QUICK_ACTIONS : QUICK_ACTIONS;
 
   const visibleQuickActions = useMemo(
     () => visible(tenant.context, quickActions.map((a) => ({ ...a, ...(gateForHref(a.href) ?? {}) }))),
@@ -296,10 +381,14 @@ export default function AppManagementPage() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
             </svg>
           }
-          breadcrumbs={[
-            { label: "Dashboard", href: "/dashboard/admin" },
-            { label: "App Management" },
-          ]}
+          breadcrumbs={
+            isOrganization
+              ? [{ label: "App Management" }]
+              : [
+                  { label: "Dashboard", href: "/dashboard/admin" },
+                  { label: "App Management" },
+                ]
+          }
           actions={
             <button
               onClick={loadOverview}

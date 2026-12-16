@@ -11,7 +11,7 @@ import {
 import { Modal } from "../ui/modal";
 import { notify } from "../ui/toast";
 import { MathText } from "../ui/MathText";
-import { apiFetch, API_ORIGIN } from "@/lib/api";
+import { apiFetch, API_BASE, authFetch } from "@/lib/api";
 import {
   DocumentTextIcon,
   SparklesIcon,
@@ -29,6 +29,7 @@ type Paper = {
   _id: string;
   examTitle: string;
   subject?: string;
+  className?: string;
   totalMarks?: number;
   generalInstructions: string[];
   sections: Array<{
@@ -36,6 +37,7 @@ type Paper = {
     instructions?: string;
     marksPerQuestion?: number;
     questions: Array<{
+      _id?: string;
       text: string;
       type: string;
       options?: Array<{ text: string; isCorrect?: boolean }>;
@@ -186,17 +188,12 @@ export default function QuestionPapers() {
   async function downloadPaper(p: Paper, type: "pdf" | "doc") {
     setDownloading(`${p._id}:${type}`);
     try {
-      const base =
-        API_ORIGIN;
-      const url = `${base}/api/papers/${p._id}/export/${type}${
+      // The session's base, namespace included (`/api` or `/platform-api`).
+      const base = API_BASE;
+      const url = `${base}/papers/${p._id}/export/${type}${
         type === "pdf" ? "?solutions=true" : ""
       }`;
-      const res = await fetch(url, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem("accessToken") || ""}`,
-        },
-      });
+      const res = await authFetch(url, { method: "GET" });
       if (!res.ok) throw new Error("Failed to export");
       const contentType = res.headers.get("Content-Type") || "";
       if (type === "pdf" && !contentType.includes("application/pdf")) {
@@ -237,7 +234,9 @@ export default function QuestionPapers() {
           generalInstructions: p.generalInstructions,
           sections: p.sections,
         },
-        options: {},
+        // The exam uses the class bank the paper's questions came from (older
+        // papers without a class are matched to it by their question ids).
+        options: p.className ? { classLevel: p.className } : {},
       };
       await apiFetch("/exams/from-paper", {
         method: "POST",
