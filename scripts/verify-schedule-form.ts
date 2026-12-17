@@ -1,7 +1,7 @@
 /**
  * The admin schedule page's request body, time slots and edit controls
- * (schedule-import phase 2), what the daily sheet added to them (phase 3), and
- * importing that sheet (phase 4).
+ * (schedule-import phase 2), what the daily sheet added to them (phase 3),
+ * importing that sheet (phase 4), and the day's draft and versions (phase 5).
  *
  *   - Picked students are sent as `students` (the API's field). They used to
  *     go as `selectedStudents`, which the API dropped.
@@ -16,6 +16,9 @@
  *   - An .xlsx is imported as a sheet, an image as a photo; the rows of one
  *     printed label are settled together; a name the admin settles can be
  *     remembered, and then answers for the other rows that print it.
+ *   - Edits are saved to the draft on the server one after the other, each
+ *     naming the draft it was made from; the browser keeps only what is not
+ *     saved yet, and never puts it on top of somebody else's change.
  *
  *   npm run verify:schedule-form
  */
@@ -51,7 +54,99 @@ import {
 } from "../src/lib/schedule/rememberName";
 import { cellRef, groupKeyOf, groupTitleOf, importFile, sheetFound, tabQuestion } from "../src/lib/schedule/sheetImport";
 import { parseRooms, roomName } from "../src/lib/schedule/rooms";
+import { DraftSaver, unsentEdits, type ServerDraft } from "../src/lib/schedule/draftSaver";
+import {
+  changeLabel,
+  clearDayQuestion,
+  draftLabel,
+  isScheduleDate,
+  momentLabel,
+  previewSentence,
+  publishedLabel,
+  publishedSentence,
+  readDayStatus,
+  versionDetail,
+  versionLabel,
+  type DayPreview,
+  type DayStatus,
+  type DayVersion,
+} from "../src/lib/schedule/scheduleDays";
 import { buildOccupancyGrid, type OccupancySession } from "../src/lib/schedule/roomOccupancy";
+
+/** A browser store, and an API that answers with a new `updatedAt` each time. */
+function draftDesk() {
+  const kept = new Map<string, string>();
+  const store = {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+    removeItem: (key: string) => void kept.delete(key),
+  };
+  const sent: { method?: string; path: string; body: Record<string, unknown> }[] = [];
+  const answers: (Error | (() => void))[] = [];
+  let revision = 1;
+  const send = async (path: string, options?: { method?: string; body?: string }) => {
+    sent.push({ method: options?.method, path, body: JSON.parse(options?.body ?? "{}") });
+    const next = answers.shift();
+    if (next instanceof Error) throw next;
+    next?.();
+    return { updatedAt: `t${++revision}`, issues: [`open ${revision}`] };
+  };
+  const first: ServerDraft<string> = { dateKey: "2026-12-16", updatedAt: "t1", rows: ["a"], source: { type: "photo" }, review: { imageUrl: "x" } };
+  return { kept, store, sent, answers, first, saver: new DraftSaver<string, string>(first, send, store) };
+}
+
+async function drafts() {
+  const D = "2026-12-16";
+  let desk = draftDesk();
+  check("rows as the server has them are not sent", [await desk.saver.save({ dateKey: D, rows: desk.first.rows }), desk.sent.length], [null, 0]);
+
+  const edited = ["a", "b"];
+  desk.saver.keep({ dateKey: D, rows: edited });
+  check("an edit is kept in the browser until it is saved", unsentEdits(desk.first, desk.store), { rows: ["a", "b"] });
+  check("then saved, naming the draft it was made from", [await desk.saver.save({ dateKey: D, rows: edited }), desk.sent[0]], [
+    ["open 2"],
+    { method: "PUT", path: `/schedule/days/${D}/draft`, body: { rows: ["a", "b"], baseUpdatedAt: "t1" } },
+  ]);
+  check("and no longer kept", [desk.kept.size, desk.saver.updatedAt], [0, "t2"]);
+
+  desk = draftDesk();
+  const second = ["a", "c"];
+  const third = ["a", "c", "d"];
+  // The second edit arrives while the first is on its way.
+  desk.answers.push(() => {
+    desk.saver.keep({ dateKey: D, rows: third });
+    void desk.saver.save({ dateKey: D, rows: third });
+  });
+  await desk.saver.save({ dateKey: D, rows: second });
+  await desk.saver.save({ dateKey: D, rows: third });
+  check("two saves run one after the other, the second on top of the first", desk.sent.map((s) => [s.body.rows, s.body.baseUpdatedAt]), [
+    [second, "t1"],
+    [third, "t2"],
+  ]);
+  check("nothing is left in the browser", desk.kept.size, 0);
+
+  desk = draftDesk();
+  desk.answers.push(new Error("offline"));
+  desk.saver.keep({ dateKey: D, rows: second });
+  check("a save that fails says so", await desk.saver.save({ dateKey: D, rows: second }).catch((e) => e.message), "offline");
+  check("keeps the edit", unsentEdits(desk.first, desk.store), { rows: second });
+  await desk.saver.save({ dateKey: D, rows: second });
+  check("and can be sent again from the same draft", desk.sent[1].body.baseUpdatedAt, "t1");
+
+  desk.saver.keep({ dateKey: D, rows: third });
+  check("an edit of a draft that was changed since is not put on top of it", [unsentEdits({ dateKey: D, updatedAt: "t9" }, desk.store), desk.kept.size], ["stale", 0]);
+
+  desk = draftDesk();
+  await desk.saver.save({ dateKey: "2026-12-17", rows: desk.first.rows });
+  check("another date: the draft moves there, unless that date has one", desk.sent, [
+    { method: "PUT", path: "/schedule/days/2026-12-17/draft", body: { rows: ["a"], baseUpdatedAt: null, source: { type: "photo" }, review: { imageUrl: "x" } } },
+    { method: "DELETE", path: `/schedule/days/${D}/draft?updatedAt=t1`, body: {} },
+  ]);
+  check("and is that date's from then on", desk.saver.dateKey, "2026-12-17");
+
+  const status = day();
+  check("the status of one date", [await readDayStatus(D, async () => [status]), await readDayStatus(D, async () => [])], [status, null]);
+}
 
 let failures = 0;
 function check(name: string, actual: unknown, expected: unknown) {
@@ -304,11 +399,91 @@ const rooms = fs.readFileSync(path.join(__dirname, "..", "..", "src", "component
 check("saving the rooms keeps their short names", /aliases: room\.aliases,\s*\}\)\)/.test(rooms), true);
 
 const importFlow = fs.readFileSync(path.join(__dirname, "..", "..", "src", "components", "admin", "app-management", "ScheduleImportFlow.tsx"), "utf8");
-check("an Excel draft is checked and saved as one", (importFlow.match(/source: importSource/g) ?? []).length, 2);
-check("the import starts on today in IST", /useState\(\(\) => todayKey\(\)\)/.test(importFlow), true);
+check("the import no longer adds classes itself", /schedule\/bulk/.test(importFlow), false);
+check("a draft is not kept in the browser's session any more", /scheduleImport_draft/.test(importFlow), false);
+check("publishing names the draft and the version that were compared", /draftUpdatedAt: preview\.draftUpdatedAt, fromVersion: preview\.publishedVersion/.test(importFlow), true);
+check("the import starts on the date shown, which starts on today in IST", [/useState\(dateKey\)/.test(importFlow), /useState<string>\(\(\) => todayKey\(\)\)/.test(page)], [true, true]);
 
-console.log("\nSaving a remembered name");
+console.log("\nA date's status");
+const day = (over: Partial<DayStatus> = {}): DayStatus => ({
+  dateKey: "2026-12-16",
+  status: "published",
+  publishedVersion: 3,
+  // 5:12 PM in IST.
+  publishedAt: "2026-12-16T11:42:00.000Z",
+  publishedBy: "Asha",
+  draft: null,
+  ...over,
+});
+check("a moment is told in IST", [momentLabel("2026-12-16T19:00:00.000Z"), momentLabel(null), momentLabel("x")], ["17 Dec, 12:30 AM", "", ""]);
+check("published: which version, when, by whom", publishedLabel(day()), { title: "Published v3", detail: "16 Dec, 5:12 PM by Asha" });
+check("published before versions were kept", publishedLabel(day({ publishedVersion: 0, publishedAt: null, publishedBy: "" })).title, "Published");
+check("neither: the weekly timetable shows", [publishedLabel(null), publishedLabel(day({ status: "draft" })).title], [
+  { title: "Not published", detail: "The weekly timetable shows on this date." },
+  "Not published",
+]);
+check(
+  "a draft: from what, when, by whom, what is open",
+  draftLabel({ updatedAt: "2026-12-16T11:50:00.000Z", updatedBy: "Ravi", source: { type: "excel", fileName: "Daily.xlsx" }, errors: 2 }),
+  "from Daily.xlsx, saved 16 Dec, 5:20 PM by Ravi. 2 to fix.",
+);
+check("a half-typed year is not a date to import", ["0002-12-16", "0202-12-16", "", "2026-02-30", "2026-12-16"].map(isScheduleDate), [false, false, false, false, true]);
+
+const version = (over: Partial<DayVersion>): DayVersion => ({
+  version: 2,
+  action: "publish",
+  restoredFrom: null,
+  source: { type: "excel", fileName: "Daily.xlsx" },
+  summary: { added: 0, changed: 1, removed: 0 },
+  classes: 18,
+  publishedAt: "2026-12-16T11:42:00.000Z",
+  publishedBy: "Asha",
+  ...over,
+});
+check(
+  "what each version was",
+  [{}, { action: "edit" }, { action: "clear" }, { action: "restore", restoredFrom: 1 }, { source: { type: "photo" } }].map((v) => versionLabel(version(v as Partial<DayVersion>))),
+  ["Published from Daily.xlsx", "Edited by hand", "Day cleared", "Version 1 restored", "Published from a photo"],
+);
+check("and its classes", [versionDetail(version({})), versionDetail(version({ classes: 0, summary: { added: 0, changed: 0, removed: 18 } }))], [
+  "16 Dec, 5:12 PM by Asha · 18 classes · 1 changed",
+  "16 Dec, 5:12 PM by Asha · no classes · 18 removed",
+]);
+
+console.log("\nBefore and after publishing");
+check("the counts", [changeLabel({ added: 3, changed: 1, removed: 2 }), changeLabel({ added: 0, changed: 0, removed: 0 })], ["3 new, 1 changed, 2 removed", "No changes"]);
+const preview = (over: Partial<DayPreview>): DayPreview => ({
+  firstPublish: false,
+  publishedVersion: 1,
+  valid: true,
+  issues: [],
+  draftUpdatedAt: null,
+  changed: true,
+  summary: { added: 0, changed: 1, removed: 0, unchanged: 17 },
+  messages: { batches: [], teachers: [] },
+  ...over,
+});
+check("a change", /^18 classes on this date\. .*only the people below are told\.$/.test(previewSentence(preview({}))), true);
+check("the same file again", previewSentence(preview({ changed: false })), "These are exactly the classes already published. Nothing is written and nobody is told.");
+check("a day left without classes", /no classes left.*weekly timetable does not come back/.test(previewSentence(preview({ summary: { added: 0, changed: 0, removed: 4, unchanged: 0 } }))), true);
+check(
+  "who was told",
+  [
+    publishedSentence({ changed: true, version: 2, firstPublish: false, summary: { added: 0, changed: 1, removed: 0 }, message: "", notified: { batches: ["Class 9 Sanyam"], teachers: ["Nitesh", "Garima"] } }),
+    publishedSentence({ changed: false, version: 2, firstPublish: false, summary: { added: 0, changed: 0, removed: 0 }, message: "", notified: { batches: [], teachers: [] } }),
+  ],
+  ["1 changed. 1 batch and 2 teachers notified.", "These classes were already published. Nothing was written and nobody was told."],
+);
+
+console.log("\nClear Day asks first");
+check("a published day: how many, and that the weekly timetable stays away", /^Clear Wed\? 4 classes will be removed.*weekly timetable will not show/.test(clearDayQuestion(day(), 4, "Wed") ?? ""), true);
+check("classes from before versions count as published", /^Clear Wed\?/.test(clearDayQuestion(null, 4, "Wed") ?? ""), true);
+check("a date that only has weekly classes", /^Publish Wed with no classes\?/.test(clearDayQuestion(null, 0, "Wed") ?? ""), true);
+check("a date already without any: nothing to ask", clearDayQuestion(day(), 0, "Wed"), null);
+
+console.log("\nThe draft on the server, and saving a remembered name");
 saving()
+  .then(drafts)
   .catch((err) => check("saves", String(err), ""))
   .then(() => {
     if (failures) {
