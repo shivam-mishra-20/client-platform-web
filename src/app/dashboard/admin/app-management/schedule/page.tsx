@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { useClassLevels, useClassValues } from "@/lib/tenant/context";
 import { bookableRooms, roomName, useScheduleRooms } from "@/lib/schedule/rooms";
 import { useBrand } from "@/lib/useBrand";
+import { addDays, dateKeyOf, formatDateKey, todayKey, weekdayOf } from "@/lib/istDate";
 
 // Dynamically import AdminBatchManagement to avoid SSR issues
 const AdminBatchManagement = dynamic(
@@ -34,6 +35,8 @@ interface Schedule {
   startTimeSlot: string;
   endTimeSlot: string;
   date?: string;
+  /** IST day of a dated (custom) class, "YYYY-MM-DD" (from the API). */
+  dateKey?: string;
   subject: string;
   classLevel: string;
   batch: string;
@@ -301,7 +304,9 @@ export default function ScheduleManagement() {
   const [filterClass, setFilterClass] = useState("11");
   const [filterBatch, setFilterBatch] = useState("");
   const [filterDay] = useState(1); // Monday default (setter unused)
-  const [customWeekStart, setCustomWeekStart] = useState(new Date());
+  // The day shown by the daily views, as an IST date ("YYYY-MM-DD"): the
+  // institute's day, whatever the browser's timezone.
+  const [customDateKey, setCustomDateKey] = useState<string>(() => todayKey());
 
   // Form state
   const [formData, setFormData] = useState({
@@ -352,13 +357,9 @@ export default function ScheduleManagement() {
     if (isModalOpen && formData.date) {
       fetchTeachersOnLeave(formData.date);
     } else if (isModalOpen && formData.scheduleType === "regular" && formData.dayOfWeek) {
-      // For regular schedule, check the upcoming occurrence of this day
-      const today = new Date();
-      const currentDayOfWeek = today.getDay();
-      const daysToAdd = formData.dayOfWeek - currentDayOfWeek;
-      const targetDate = new Date(today);
-      targetDate.setDate(today.getDate() + daysToAdd);
-      fetchTeachersOnLeave(targetDate.toISOString().split("T")[0]);
+      // For regular schedule, check this week's occurrence of this day (IST)
+      const today = todayKey();
+      fetchTeachersOnLeave(addDays(today, formData.dayOfWeek - weekdayOf(today)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formData.date, formData.dayOfWeek, isModalOpen]);
@@ -521,12 +522,12 @@ export default function ScheduleManagement() {
       loadTimetable();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, filterClass, filterBatch, filterDay, customWeekStart]);
+  }, [activeTab, filterClass, filterBatch, filterDay, customDateKey]);
 
   /**
-   * @param dateOverride Load this date instead of `customWeekStart`.
+   * @param dateOverride Load this date instead of `customDateKey`.
    *
-   * `setCustomWeekStart(...)` does not take effect until the next render, so a
+   * `setCustomDateKey(...)` does not take effect until the next render, so a
    * caller that sets the date and immediately refreshes — which is exactly what
    * finishing an import does — would otherwise re-fetch the date being left
    * behind, and the newly imported day would never appear.
@@ -569,13 +570,14 @@ export default function ScheduleManagement() {
           )
         );
       } else if (activeTab === "custom") {
-        const dateStr = dateOverride || customWeekStart.toISOString().split('T')[0];
+        const dateStr = dateOverride || customDateKey;
         const schedules = await apiFetch(`/schedule?scheduleType=custom&startDate=${dateStr}&endDate=${dateStr}`);
         
         const grid: Record<string, Record<string, Record<string, Schedule>>> = {};
         if (Array.isArray(schedules)) {
           schedules.forEach((s: Schedule) => {
-             if (s.date && s.date.startsWith(dateStr)) {
+             // The row's IST day: `dateKey`, or the IST day its `date` falls on.
+             if ((s.dateKey || dateKeyOf(s.date)) === dateStr) {
                 const scheduleBatches = getScheduleBatches(s);
                 const targetBatches = scheduleBatches.length > 0 ? scheduleBatches : [""];
                 if (!grid[s.classLevel]) grid[s.classLevel] = {};
@@ -595,7 +597,7 @@ export default function ScheduleManagement() {
         }
         setTimetableGrid(grid);
       } else if (activeTab === "daily_view") {
-        const dateStr = dateOverride || customWeekStart.toISOString().split('T')[0];
+        const dateStr = dateOverride || customDateKey;
         const schedules = await apiFetch(`/schedule/institute-view?date=${dateStr}`);
         
         const grid: Record<string, Record<string, Record<string, Schedule>>> = {};
@@ -673,6 +675,8 @@ export default function ScheduleManagement() {
       ...formData,
       batch: normalizedBatches[0] || "",
       batches: normalizedBatches,
+      // A dated class names its IST day explicitly.
+      ...(formData.scheduleType === "custom" && formData.date ? { dateKey: formData.date } : {}),
     };
 
     if (formData.scheduleType === "regular" && !allowCustomRegularTime) {
@@ -729,8 +733,8 @@ export default function ScheduleManagement() {
    * every future Tuesday.
    */
   const handleClearDay = async () => {
-    const dateStr = customWeekStart.toISOString().split("T")[0];
-    const dateLabel = customWeekStart.toLocaleDateString("en-IN", {
+    const dateStr = customDateKey;
+    const dateLabel = formatDateKey(customDateKey, "en-IN", {
       weekday: "long",
       day: "numeric",
       month: "long",
@@ -822,17 +826,13 @@ export default function ScheduleManagement() {
       // belongs to.
       const leaves = (await apiFetch("/leaves?status=approved")) as LeaveRecord[];
 
-      const checkDate = new Date(date);
-      checkDate.setHours(0, 0, 0, 0);
-
-      // Teachers whose approved leave overlaps the selected date.
+      // Teachers whose approved leave overlaps the selected date, compared as
+      // IST days ("YYYY-MM-DD" strings compare in date order).
       const teacherIds = (Array.isArray(leaves) ? leaves : [])
         .filter((leave) => {
-          const leaveStart = new Date(leave.startDate);
-          leaveStart.setHours(0, 0, 0, 0);
-          const leaveEnd = new Date(leave.endDate);
-          leaveEnd.setHours(23, 59, 59, 999);
-          return checkDate >= leaveStart && checkDate <= leaveEnd;
+          const leaveStart = dateKeyOf(leave.startDate);
+          const leaveEnd = dateKeyOf(leave.endDate);
+          return !!leaveStart && !!leaveEnd && date >= leaveStart && date <= leaveEnd;
         })
         .map((leave) => leave.teacherId)
         .filter(Boolean);
@@ -861,9 +861,7 @@ export default function ScheduleManagement() {
       dayOfWeek: schedule.dayOfWeek || 1,
       startTimeSlot: schedule.startTimeSlot,
       endTimeSlot: schedule.endTimeSlot,
-      date: schedule.date
-        ? new Date(schedule.date).toISOString().split("T")[0]
-        : "",
+      date: schedule.dateKey || dateKeyOf(schedule.date) || "",
       subject: schedule.subject,
       classLevel: schedule.classLevel,
       batch: schedule.batch,
@@ -875,16 +873,13 @@ export default function ScheduleManagement() {
     setIsModalOpen(true);
     
     // Fetch teachers on leave for the schedule date
-    if (schedule.date) {
-      fetchTeachersOnLeave(new Date(schedule.date).toISOString().split("T")[0]);
+    const scheduleDateKey = schedule.dateKey || dateKeyOf(schedule.date);
+    if (scheduleDateKey) {
+      fetchTeachersOnLeave(scheduleDateKey);
     } else if (schedule.dayOfWeek !== undefined) {
-      // For regular schedule, check current week
-      const today = new Date();
-      const currentDayOfWeek = today.getDay();
-      const daysToAdd = schedule.dayOfWeek - currentDayOfWeek;
-      const targetDate = new Date(today);
-      targetDate.setDate(today.getDate() + daysToAdd);
-      fetchTeachersOnLeave(targetDate.toISOString().split("T")[0]);
+      // For regular schedule, check current week (IST)
+      const today = todayKey();
+      fetchTeachersOnLeave(addDays(today, schedule.dayOfWeek - weekdayOf(today)));
     }
   };
 
@@ -927,13 +922,9 @@ export default function ScheduleManagement() {
       if (customDate) {
         fetchTeachersOnLeave(customDate);
       } else if (activeTab === "regular") {
-        // For regular schedule, check current week
-        const today = new Date();
-        const currentDayOfWeek = today.getDay();
-        const daysToAdd = dayOfWeek - currentDayOfWeek;
-        const targetDate = new Date(today);
-        targetDate.setDate(today.getDate() + daysToAdd);
-        fetchTeachersOnLeave(targetDate.toISOString().split("T")[0]);
+        // For regular schedule, check current week (IST)
+        const today = todayKey();
+        fetchTeachersOnLeave(addDays(today, dayOfWeek - weekdayOf(today)));
       }
     }
   };
@@ -1180,8 +1171,8 @@ export default function ScheduleManagement() {
         //   Sheet 3 : Teacher Duty Chart  (teacher × time slot)
         // ════════════════════════════════════════════════════════════════════════
         const grid    = timetableGrid as Record<string, Record<string, Record<string, Schedule>>>;
-        const dateStr = customWeekStart.toISOString().split("T")[0];
-        const dateLbl = customWeekStart.toLocaleDateString("en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+        const dateStr = customDateKey;
+        const dateLbl = formatDateKey(customDateKey, "en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
         const numCols = visibleTimeSlots.length + 1;
 
         // Flatten all schedules for KPIs and teacher chart
@@ -1496,8 +1487,8 @@ export default function ScheduleManagement() {
         // CUSTOM SCHEDULE – enhanced single sheet
         // ════════════════════════════════════════════════════════════════════════
         const customGrid  = timetableGrid as Record<string, Record<string, Record<string, Schedule>>>;
-        const custDateStr = customWeekStart.toISOString().split("T")[0];
-        const custDateLbl = customWeekStart.toLocaleDateString("en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+        const custDateStr = customDateKey;
+        const custDateLbl = formatDateKey(customDateKey, "en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
         const custNumCols = visibleTimeSlots.length + 1;
 
         const custWs = wb.addWorksheet("Custom Schedule", {
@@ -1842,11 +1833,7 @@ export default function ScheduleManagement() {
             <div className="flex items-center gap-4">
               <div className="bg-slate-50 p-1 rounded-lg border border-slate-200 flex items-center">
                 <button
-                  onClick={() => {
-                    const newDate = new Date(customWeekStart);
-                    newDate.setDate(newDate.getDate() - 1);
-                    setCustomWeekStart(newDate);
-                  }}
+                  onClick={() => setCustomDateKey((key) => addDays(key, -1))}
                   className="p-2 hover:bg-white rounded shadow-sm transition-colors text-slate-600"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
@@ -1855,18 +1842,11 @@ export default function ScheduleManagement() {
                 </button>
                 <div className="px-4 text-center min-w-[200px]">
                   <p className="text-sm font-semibold text-slate-800">
-                    {(() => {
-                        const d = new Date(customWeekStart);
-                        return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-                    })()}
+                    {formatDateKey(customDateKey, 'en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
                   </p>
                 </div>
                 <button
-                  onClick={() => {
-                    const newDate = new Date(customWeekStart);
-                    newDate.setDate(newDate.getDate() + 1);
-                    setCustomWeekStart(newDate);
-                  }}
+                  onClick={() => setCustomDateKey((key) => addDays(key, 1))}
                   className="p-2 hover:bg-white rounded shadow-sm transition-colors text-slate-600"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
@@ -1875,7 +1855,7 @@ export default function ScheduleManagement() {
                 </button>
               </div>
               <button 
-                onClick={() => setCustomWeekStart(new Date())}
+                onClick={() => setCustomDateKey(todayKey())}
                 className="text-sm text-emerald-600 font-medium hover:text-emerald-700 underline"
               >
                 Jump to Today
@@ -1922,7 +1902,7 @@ export default function ScheduleManagement() {
                   setFormData(prev => ({
                     ...prev,
                     scheduleType: 'custom',
-                    date: customWeekStart.toISOString().split('T')[0]
+                    date: customDateKey
                   }));
                   setIsModalOpen(true);
                 }}
@@ -1982,7 +1962,7 @@ export default function ScheduleManagement() {
                             key={slot.start}
                             onClick={() => {
                               // Pass class and batch specifically for this cell
-                              const dateString = customWeekStart.toISOString().split("T")[0];
+                              const dateString = customDateKey;
                               openCellModal(0, slot.start, dateString, row.classLevel, row.batchName);
                             }}
                             className="px-1 py-1 border-r border-slate-100 cursor-pointer hover:bg-emerald-50 transition-colors relative"
@@ -2032,11 +2012,7 @@ export default function ScheduleManagement() {
             <div className="flex items-center gap-4">
               <div className="bg-slate-50 p-1 rounded-lg border border-slate-200 flex items-center">
                 <button
-                  onClick={() => {
-                    const newDate = new Date(customWeekStart);
-                    newDate.setDate(newDate.getDate() - 1);
-                    setCustomWeekStart(newDate);
-                  }}
+                  onClick={() => setCustomDateKey((key) => addDays(key, -1))}
                   className="p-2 hover:bg-white rounded shadow-sm transition-colors text-slate-600"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
@@ -2045,18 +2021,11 @@ export default function ScheduleManagement() {
                 </button>
                 <div className="px-4 text-center min-w-[200px]">
                   <p className="text-sm font-semibold text-slate-800">
-                    {(() => {
-                        const d = new Date(customWeekStart);
-                        return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-                    })()}
+                    {formatDateKey(customDateKey, 'en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
                   </p>
                 </div>
                 <button
-                  onClick={() => {
-                    const newDate = new Date(customWeekStart);
-                    newDate.setDate(newDate.getDate() + 1);
-                    setCustomWeekStart(newDate);
-                  }}
+                  onClick={() => setCustomDateKey((key) => addDays(key, 1))}
                   className="p-2 hover:bg-white rounded shadow-sm transition-colors text-slate-600"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
@@ -2065,7 +2034,7 @@ export default function ScheduleManagement() {
                 </button>
               </div>
               <button 
-                onClick={() => setCustomWeekStart(new Date())}
+                onClick={() => setCustomDateKey(todayKey())}
                 className="text-sm text-emerald-600 font-medium hover:text-emerald-700 underline"
               >
                 Jump to Today
@@ -2129,8 +2098,8 @@ export default function ScheduleManagement() {
                             key={slot.start}
                             onClick={() => {
                               // Enable editing even in Daily View for convenience
-                              const dateString = customWeekStart.toISOString().split("T")[0];
-                              const dayOfWk = customWeekStart.getDay();
+                              const dateString = customDateKey;
+                              const dayOfWk = weekdayOf(customDateKey);
                               // However, if we edit, we should be careful about 'ScheduleType'.
                               // If it's a regular schedule displayed here, editing it might be tricky if we want to change just this instance.
                               // But the system seems to support overrides via Custom Schedules. 
@@ -2181,8 +2150,8 @@ export default function ScheduleManagement() {
       {activeTab === "room_occupancy" && (
         <RoomOccupancyView
           slots={visibleTimeSlots}
-          date={customWeekStart}
-          onDateChange={setCustomWeekStart}
+          dateKey={customDateKey}
+          onDateChange={setCustomDateKey}
           classLabel={classLabel}
           instituteName={instituteName}
           refreshKey={roomsVersion}
@@ -2713,7 +2682,7 @@ export default function ScheduleManagement() {
       <ScheduleImportFlow
         isOpen={isImportOpen}
         onClose={() => setIsImportOpen(false)}
-        defaultDate={customWeekStart.toISOString().split("T")[0]}
+        defaultDate={customDateKey}
         batches={batches}
         teachers={teachers}
         visibleTimeSlots={visibleTimeSlots}
@@ -2722,7 +2691,7 @@ export default function ScheduleManagement() {
           // Show the day that was just imported. The date is passed explicitly
           // as well as set, because the state change lands on the next render
           // and this refresh happens now.
-          setCustomWeekStart(new Date(importedDate));
+          setCustomDateKey(importedDate);
           setActiveTab("custom");
           loadTimetable(importedDate);
           loadSchedules();

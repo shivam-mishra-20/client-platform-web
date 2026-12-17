@@ -3,17 +3,18 @@
  * Room Occupancy — which rooms are occupied and which are vacant, slot by slot,
  * for one date. A tab on the Schedule page.
  *
- * Read-only. Data: `GET /schedule/room-occupancy?date=` (weekly classes for the
- * weekday + that date's custom classes, the same rules as the staffroom view),
- * laid against the time slots the page is currently showing.
+ * Read-only. Data: `GET /schedule/room-occupancy?date=YYYY-MM-DD` (an IST
+ * date: that date's daily schedule if it has one, else the weekly classes for
+ * the weekday — the same rule as every schedule view), laid against the time
+ * slots the page is currently showing.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
+import { addDays, formatDateKey, todayKey } from "@/lib/istDate";
 import {
   buildOccupancyGrid,
   currentSlotIndex,
-  localDateKey,
   type OccupancyCell,
   type OccupancySession,
   type OccupancySlot,
@@ -23,8 +24,9 @@ import { parseRooms } from "@/lib/schedule/rooms";
 
 interface RoomOccupancyViewProps {
   slots: OccupancySlot[];
-  date: Date;
-  onDateChange: (date: Date) => void;
+  /** The IST date shown, "YYYY-MM-DD". */
+  dateKey: string;
+  onDateChange: (dateKey: string) => void;
   classLabel: (key: string) => string;
   instituteName: string;
   /** Bump to refetch (e.g. after rooms are saved). */
@@ -44,13 +46,12 @@ function cellTitle(cell: OccupancyCell, classLabel: (key: string) => string): st
 
 export default function RoomOccupancyView({
   slots,
-  date,
+  dateKey,
   onDateChange,
   classLabel,
   instituteName,
   refreshKey = 0,
 }: RoomOccupancyViewProps) {
-  const dateKey = localDateKey(date);
   const [payload, setPayload] = useState<RoomOccupancyPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -81,13 +82,9 @@ export default function RoomOccupancyView({
   const grid = useMemo(() => (payload ? buildOccupancyGrid(payload, slots) : null), [payload, slots]);
   const nowIndex = useMemo(() => currentSlotIndex(slots, dateKey), [slots, dateKey]);
 
-  const shiftDay = (days: number) => {
-    const next = new Date(date);
-    next.setDate(next.getDate() + days);
-    onDateChange(next);
-  };
+  const shiftDay = (days: number) => onDateChange(addDays(dateKey, days));
 
-  const dateLabel = date.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const dateLabel = formatDateKey(dateKey, "en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
   const exportToExcel = async () => {
     if (!grid || !payload) return;
@@ -255,7 +252,7 @@ export default function RoomOccupancyView({
               </svg>
             </button>
           </div>
-          <button onClick={() => onDateChange(new Date())} className="text-sm text-emerald-600 font-medium hover:text-emerald-700 underline">
+          <button onClick={() => onDateChange(todayKey())} className="text-sm text-emerald-600 font-medium hover:text-emerald-700 underline">
             Jump to Today
           </button>
         </div>
@@ -438,7 +435,7 @@ export default function RoomOccupancyView({
             <span className="flex items-center gap-1.5">
               <span className="w-3 h-3 rounded bg-red-100 border border-red-300" /> Clash (two classes, one room)
             </span>
-            <span>Hover a cell for full details. Weekly classes and this date&apos;s custom classes are both counted.</span>
+            <span>Hover a cell for full details. Shows this date&apos;s daily schedule, or the weekly timetable when the date has none.</span>
           </div>
         </>
       ) : null}

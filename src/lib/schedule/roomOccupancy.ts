@@ -8,6 +8,7 @@
  * report always matches the timetable grid on screen.
  */
 import type { ScheduleRoom } from "./rooms";
+import { nowSlotIST, todayKey } from "../istDate";
 
 export interface OccupancySession {
   ids: string[];
@@ -154,14 +155,12 @@ export function buildOccupancyGrid(payload: RoomOccupancyPayload, slots: Occupan
   };
 }
 
-/** Local YYYY-MM-DD (not toISOString, which is the UTC date — the previous day before 05:30 IST). */
-export function localDateKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-/** Index of the slot running right now on `dateKey`, or -1. */
+/**
+ * Index of the slot running right now on `dateKey` (an IST date), or -1.
+ * "Now" is the IST clock, whatever the device's timezone.
+ */
 export function currentSlotIndex(slots: OccupancySlot[], dateKey: string, now: Date = new Date()): number {
-  if (localDateKey(now) !== dateKey) return -1;
-  const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  if (todayKey(now) !== dateKey) return -1;
+  const hhmm = nowSlotIST(now);
   return slots.findIndex((slot) => slot.start <= hhmm && hhmm < slot.end);
 }
