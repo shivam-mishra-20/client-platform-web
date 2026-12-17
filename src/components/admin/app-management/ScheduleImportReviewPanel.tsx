@@ -1,6 +1,9 @@
 "use client";
 import { Fragment, useMemo, useState } from "react";
+import { chooseRoom, chooseTeachers, missingRoomLabel } from "@/lib/schedule/importReview";
 import { roomName, useScheduleRooms } from "@/lib/schedule/rooms";
+import { teachersLabel, type CoTeacher } from "@/lib/schedule/teachers";
+import CoTeacherPicker from "./CoTeacherPicker";
 import {
   ZoomIn,
   ZoomOut,
@@ -47,11 +50,20 @@ export interface ScheduleImportEntry {
   batchSuggestions?: string[];
   startTimeSlot: string;
   endTimeSlot: string;
+  /** Null when the cell has no room, or names one that is not on the list. */
   roomNumber: number | null;
+  /** The room as printed, when it is not on the list ("P2"). */
+  roomText?: string;
   teacherId: string;
   teacherName: string;
+  /** Everyone else teaching it: "Kamal sir/ Soniya ma'am". */
+  coTeachers?: CoTeacher[];
   note?: string;
   subject: string;
+  /** The organization's subject, when the cell names one. */
+  subjectId?: string;
+  /** "exam" for a test ("Bio test"). */
+  type?: "class" | "exam";
   confidence: "high" | "low";
   needsReview: boolean;
   uncertainFields: string[];
@@ -99,7 +111,7 @@ const FIELD_LABELS: Record<string, string> = {
   classLevel: "Class unclear",
   batch: "Existing batch selection required",
   teacherName: "Teacher unmatched",
-  roomNumber: "Room unclear",
+  roomNumber: "Room missing",
   startTimeSlot: "Start time unclear",
   endTimeSlot: "End time unclear",
 };
@@ -142,6 +154,8 @@ function newBlankEntry(defaultClassLevel: string): ScheduleImportEntry {
     roomNumber: null,
     teacherId: "",
     teacherName: "",
+    coTeachers: [],
+    type: "class",
     note: "",
     subject: "",
     confidence: "high",
@@ -318,7 +332,7 @@ export default function ScheduleImportReviewPanel({
       );
     }
     if (status === "review") {
-      const first = entry.uncertainFields[0];
+      const first = entry.uncertainFields[0] ?? (rowIssues[0]?.field === "roomNumber" ? "roomNumber" : undefined);
       return (
         <span
           title={title}
@@ -486,14 +500,16 @@ export default function ScheduleImportReviewPanel({
                   : "No entries match this filter."}
               </div>
             ) : (
-              <table className="w-full text-[13px] border-collapse">
+              // Fixed widths: long subjects and notes are cut short, so Status stays in view.
+              <table className="w-full min-w-[700px] table-fixed text-[13px] border-collapse">
                 <thead className="sticky top-0 bg-slate-50 z-10">
                   <tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">
-                    <th className="font-semibold px-3 py-1.5 w-[27%]">Time</th>
-                    <th className="font-semibold px-2 py-1.5 w-[27%]">Teacher</th>
-                    <th className="font-semibold px-2 py-1.5 w-[11%]">Room</th>
-                    <th className="font-semibold px-2 py-1.5 w-[17%]">Note</th>
-                    <th className="font-semibold px-2 py-1.5 w-[13%]">Status</th>
+                    <th className="font-semibold px-3 py-1.5 w-[21%]">Time</th>
+                    <th className="font-semibold px-2 py-1.5 w-[19%]">Teacher</th>
+                    <th className="font-semibold px-2 py-1.5 w-[14%]">Room</th>
+                    <th className="font-semibold px-2 py-1.5 w-[16%]">Subject</th>
+                    <th className="font-semibold px-2 py-1.5 w-[10%]">Note</th>
+                    <th className="font-semibold px-2 py-1.5 w-[15%]">Status</th>
                     <th className="w-[5%]" />
                   </tr>
                 </thead>
@@ -503,7 +519,7 @@ export default function ScheduleImportReviewPanel({
                     return (
                       <Fragment key={key}>
                         <tr className="bg-slate-100/70">
-                          <td colSpan={6} className="px-2 py-1">
+                          <td colSpan={7} className="px-2 py-1">
                             <button
                               type="button"
                               onClick={() => toggleGroup(key)}
@@ -600,33 +616,51 @@ export default function ScheduleImportReviewPanel({
                                 {/* Teacher */}
                                 <td className="px-2 py-1 align-middle">
                                   {isEditing("teacher") ? (
-                                    <select
-                                      autoFocus
-                                      value={entry.teacherId}
-                                      onChange={(e) => {
-                                        const t = teachers.find((x) => x.id === e.target.value);
-                                        updateEntry(entry.tempId, {
-                                          teacherId: e.target.value,
-                                          teacherName: t?.name || entry.teacherName,
-                                        });
+                                    // Closes when focus leaves the whole group, not one of its controls.
+                                    <div
+                                      className="space-y-1"
+                                      onBlur={(e) => {
+                                        if (!e.currentTarget.contains(e.relatedTarget)) setEditing(null);
                                       }}
-                                      onBlur={() => setEditing(null)}
-                                      className={inputCls}
                                     >
-                                      <option value="">TBA / not listed</option>
-                                      {teachers.map((t) => (
-                                        <option key={t.id} value={t.id}>
-                                          {t.name}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      <select
+                                        autoFocus
+                                        value={entry.teacherId}
+                                        onChange={(e) =>
+                                          updateEntry(
+                                            entry.tempId,
+                                            chooseTeachers(entry, {
+                                              teacherId: e.target.value,
+                                              teacherName: teachers.find((x) => x.id === e.target.value)?.name ?? "",
+                                            })
+                                          )
+                                        }
+                                        className={inputCls}
+                                      >
+                                        <option value="">TBA / not listed</option>
+                                        {teachers.map((t) => (
+                                          <option key={t.id} value={t.id}>
+                                            {t.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <CoTeacherPicker
+                                        coTeachers={entry.coTeachers ?? []}
+                                        mainTeacherId={entry.teacherId}
+                                        teachers={teachers}
+                                        onChange={(coTeachers) =>
+                                          updateEntry(entry.tempId, chooseTeachers(entry, { coTeachers }))
+                                        }
+                                      />
+                                    </div>
                                   ) : (
                                     <button
                                       type="button"
                                       onClick={() => setEditing({ tempId: entry.tempId, field: "teacher" })}
                                       className={`${cellBtn} ${entry.teacherId ? "" : "text-amber-700"}`}
+                                      title={teachersLabel(entry) || undefined}
                                     >
-                                      {entry.teacherName || "TBA"}
+                                      {teachersLabel(entry) || "TBA"}
                                     </button>
                                   )}
                                 </td>
@@ -636,16 +670,22 @@ export default function ScheduleImportReviewPanel({
                                   {isEditing("room") ? (
                                     <select
                                       autoFocus
-                                      value={entry.roomNumber ?? ""}
+                                      value={entry.roomNumber ?? (entry.roomText ? "unlisted" : "")}
                                       onChange={(e) =>
-                                        updateEntry(entry.tempId, {
-                                          roomNumber: e.target.value ? Number(e.target.value) : null,
-                                        })
+                                        updateEntry(
+                                          entry.tempId,
+                                          chooseRoom(entry, e.target.value ? Number(e.target.value) : null)
+                                        )
                                       }
                                       onBlur={() => setEditing(null)}
                                       className={inputCls}
                                     >
-                                      <option value="">—</option>
+                                      {entry.roomNumber === null && entry.roomText && (
+                                        <option value="unlisted" disabled>
+                                          {missingRoomLabel(entry)}
+                                        </option>
+                                      )}
+                                      <option value="">No room</option>
                                       {roomChoices.map((room) => (
                                         <option key={room.number} value={room.number}>
                                           {room.name}
@@ -657,8 +697,59 @@ export default function ScheduleImportReviewPanel({
                                       type="button"
                                       onClick={() => setEditing({ tempId: entry.tempId, field: "room" })}
                                       className={`${cellBtn} ${entry.roomNumber === null ? "text-amber-700" : ""}`}
+                                      title={entry.roomNumber === null ? missingRoomLabel(entry) : undefined}
                                     >
-                                      {entry.roomNumber === null ? "—" : roomName(scheduleRooms, entry.roomNumber)}
+                                      {entry.roomNumber === null
+                                        ? missingRoomLabel(entry)
+                                        : roomName(scheduleRooms, entry.roomNumber)}
+                                    </button>
+                                  )}
+                                </td>
+
+                                {/* Subject, and whether it is a test */}
+                                <td className="px-2 py-1 align-middle">
+                                  {isEditing("subject") ? (
+                                    <div
+                                      className="space-y-1"
+                                      onBlur={(e) => {
+                                        if (!e.currentTarget.contains(e.relatedTarget)) setEditing(null);
+                                      }}
+                                    >
+                                      <input
+                                        autoFocus
+                                        type="text"
+                                        value={entry.subject}
+                                        // Typed text is no longer the subject the sheet named.
+                                        onChange={(e) =>
+                                          updateEntry(entry.tempId, { subject: e.target.value, subjectId: undefined })
+                                        }
+                                        className={inputCls}
+                                        aria-label="Subject"
+                                      />
+                                      <label className="flex items-center gap-1 text-[11px] text-slate-600">
+                                        <input
+                                          type="checkbox"
+                                          checked={entry.type === "exam"}
+                                          onChange={(e) =>
+                                            updateEntry(entry.tempId, { type: e.target.checked ? "exam" : "class" })
+                                          }
+                                        />
+                                        This is a test
+                                      </label>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditing({ tempId: entry.tempId, field: "subject" })}
+                                      className={cellBtn}
+                                      title={entry.subject || undefined}
+                                    >
+                                      {entry.type === "exam" && (
+                                        <span className="mr-1 rounded bg-violet-100 px-1 py-px text-[9px] font-bold uppercase text-violet-700">
+                                          Test
+                                        </span>
+                                      )}
+                                      {entry.subject || "—"}
                                     </button>
                                   )}
                                 </td>
@@ -706,7 +797,7 @@ export default function ScheduleImportReviewPanel({
                           })}
                         {!isCollapsed && (
                           <tr>
-                            <td colSpan={6} className="px-3 py-1">
+                            <td colSpan={7} className="px-3 py-1">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="text-[11px] text-slate-400">Class/Batch:</span>
                                 <select

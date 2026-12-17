@@ -7,11 +7,15 @@
  * changes. So renaming "Room 4" to "Physics Lab" moves no classes — every class
  * booked into #4 is now in "Physics Lab". A room with classes cannot be
  * removed, only switched off; the server enforces the same rule.
+ *
+ * A room can also have short names: what the daily sheet calls it ("P2",
+ * "staff room-P"). They are how an imported class finds its room.
  */
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
 import { Modal } from "@/components/ui/modal";
+import AliasEditor from "./AliasEditor";
 import { parseRooms, type ScheduleRoom } from "@/lib/schedule/rooms";
 
 interface DraftRoom {
@@ -21,6 +25,7 @@ interface DraftRoom {
   name: string;
   capacity: number;
   active: boolean;
+  aliases: string[];
   classCount: number;
 }
 
@@ -35,6 +40,7 @@ function toDraft(room: ScheduleRoom): DraftRoom {
     name: room.name,
     capacity: room.capacity,
     active: room.active,
+    aliases: room.aliases,
     classCount: room.classCount ?? 0,
   };
 }
@@ -80,7 +86,7 @@ export default function ManageRoomsConfig({ onRoomsUpdated }: ManageRoomsConfigP
     });
 
   const addRoom = () => {
-    setRooms((prev) => [...prev, { key: `new-${newKey}`, name: "", capacity: 0, active: true, classCount: 0 }]);
+    setRooms((prev) => [...prev, { key: `new-${newKey}`, name: "", capacity: 0, active: true, aliases: [], classCount: 0 }]);
     setNewKey((k) => k + 1);
   };
 
@@ -108,6 +114,7 @@ export default function ManageRoomsConfig({ onRoomsUpdated }: ManageRoomsConfigP
             name: room.name.trim(),
             capacity: room.capacity,
             active: room.active,
+            aliases: room.aliases,
           })),
         }),
       });
@@ -192,7 +199,7 @@ export default function ManageRoomsConfig({ onRoomsUpdated }: ManageRoomsConfigP
               <span className="w-20 text-right"> </span>
             </div>
 
-            <div className="space-y-2 max-h-[55vh] overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
               {rooms.map((room, index) => {
                 const inUse = room.classCount > 0;
                 return (
@@ -276,12 +283,27 @@ export default function ManageRoomsConfig({ onRoomsUpdated }: ManageRoomsConfigP
                         Remove
                       </button>
                     </div>
+
+                    <div className="sm:col-start-2 sm:col-span-4 flex items-start gap-2 min-w-0">
+                      <span className="shrink-0 pt-1 text-[11px] font-medium text-slate-500">Short names</span>
+                      <AliasEditor
+                        aliases={room.aliases}
+                        of={room.name || "this room"}
+                        placeholder="e.g. P2"
+                        disabled={saving}
+                        onAdd={(alias) => update(index, { aliases: [...room.aliases, alias] })}
+                        onRemove={(alias) => update(index, { aliases: room.aliases.filter((a) => a !== alias) })}
+                      />
+                    </div>
                   </div>
                 );
               })}
             </div>
 
             <p className="text-xs text-slate-500 leading-relaxed">
+              <strong>Short names</strong> are what the daily sheet calls a room, like P2 or staff room-P. Importing a sheet
+              uses them to find the room. A plain number, like 2, already means room #2.
+              <br />
               <strong>Off</strong> rooms are hidden when adding classes but keep their name on existing classes.
               The student/teacher app shows the new names once it is updated; until then it shows the room&apos;s number.
             </p>

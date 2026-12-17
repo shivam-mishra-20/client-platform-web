@@ -7,7 +7,12 @@
  * does not have — Mongoose dropped them, and the class reached its whole class
  * and batch and none of the students picked for it. This builds the request
  * with `students`, and only the fields the API reads.
+ *
+ * `roomNumber: null` is a class without a room, and is sent: on an edit it
+ * takes the room away.
  */
+
+import { coTeachersWithout, type CoTeacher } from "./teachers";
 
 export interface ScheduleFormState {
   title: string;
@@ -22,8 +27,13 @@ export interface ScheduleFormState {
   classLevel: string;
   batch: string;
   batches: string[];
-  roomNumber: number;
+  /** Null when the class has no room. */
+  roomNumber: number | null;
   teacherId: string;
+  /** Everyone else teaching the class. */
+  coTeachers: CoTeacher[];
+  /** "Extra Class", a chapter, a time change. Shown to students. */
+  notes: string;
   /** The students picked in the form (ids). Sent as `students`. */
   selectedStudents: string[];
 }
@@ -52,6 +62,8 @@ export function schedulePayload(
     batch: options.batches[0] || "",
     batches: options.batches,
     students,
+    coTeachers: coTeachersWithout(form.coTeachers, form.teacherId),
+    notes: form.notes.trim(),
     // A dated class names its IST day explicitly.
     ...(form.scheduleType === "custom" && form.date ? { dateKey: form.date } : {}),
   };

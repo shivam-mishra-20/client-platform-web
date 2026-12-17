@@ -5,6 +5,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { apiFetch } from "@/lib/api";
 import Protected from "@/components/Protected";
 import { useClassValues } from "@/lib/tenant/context";
+import AliasEditor from "@/components/admin/app-management/AliasEditor";
+import { readAliases } from "@/lib/schedule/aliases";
 
 interface Batch {
   _id: string;
@@ -12,6 +14,8 @@ interface Batch {
   classLevels: string[];
   isDefault: boolean;
   description?: string;
+  /** What the daily sheet calls the batch: "10th adv gseb". */
+  aliases?: string[];
   createdAt?: string;
   updatedAt?: string;
 }
@@ -96,6 +100,25 @@ export default function BatchManagement({ onBatchUpdate }: BatchManagementProps)
     }
   };
 
+  // A short name is saved on its own, as it is added or removed. A refusal
+  // (the name is another batch's) is shown under the box by AliasEditor.
+  const saveAliases = async (batchId: string, request: Promise<unknown>) => {
+    const saved = (await request) as Partial<Batch>;
+    setBatches((prev) =>
+      prev.map((b) => (b._id === batchId ? { ...b, aliases: readAliases(saved?.aliases) } : b)),
+    );
+  };
+  const addAlias = (batch: Batch, alias: string) =>
+    saveAliases(
+      batch._id,
+      apiFetch(`/schedule/batches/${batch._id}/aliases`, { method: "POST", body: JSON.stringify({ alias }) }),
+    );
+  const removeAlias = (batch: Batch, alias: string) =>
+    saveAliases(
+      batch._id,
+      apiFetch(`/schedule/batches/${batch._id}/aliases?alias=${encodeURIComponent(alias)}`, { method: "DELETE" }),
+    );
+
   const openEditModal = (batch: Batch) => {
     setEditingBatch(batch);
     setFormData({
@@ -178,6 +201,8 @@ export default function BatchManagement({ onBatchUpdate }: BatchManagementProps)
                   batch={batch}
                   onEdit={openEditModal}
                   onDelete={handleDelete}
+                  onAddAlias={addAlias}
+                  onRemoveAlias={removeAlias}
                 />
               ))}
             </div>
@@ -321,10 +346,14 @@ const BatchCard = ({
   batch,
   onEdit,
   onDelete,
+  onAddAlias,
+  onRemoveAlias,
 }: {
   batch: Batch;
   onEdit: (batch: Batch) => void;
   onDelete: (batch: Batch) => void;
+  onAddAlias: (batch: Batch, alias: string) => Promise<void>;
+  onRemoveAlias: (batch: Batch, alias: string) => Promise<void>;
 }) => {
   return (
     <motion.div
@@ -383,6 +412,18 @@ const BatchCard = ({
             </span>
           ))}
         </div>
+      </div>
+
+      <div className="mt-4">
+        <p className="text-xs font-medium text-slate-500">Short names:</p>
+        <p className="text-[11px] text-slate-400 mb-2">What the daily schedule sheet calls this batch.</p>
+        <AliasEditor
+          aliases={readAliases(batch.aliases)}
+          of={batch.name}
+          placeholder="e.g. 10th adv GSEB"
+          onAdd={(alias) => onAddAlias(batch, alias)}
+          onRemove={(alias) => onRemoveAlias(batch, alias)}
+        />
       </div>
     </motion.div>
   );

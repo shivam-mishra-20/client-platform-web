@@ -8,7 +8,9 @@ import dynamic from "next/dynamic";
 import { CalendarIcon, ClockIcon } from "lucide-react";
 
 import AdminTimeSlotsConfig from "@/components/admin/app-management/AdminTimeSlotsConfig";
+import CoTeacherPicker from "@/components/admin/app-management/CoTeacherPicker";
 import ManageRoomsConfig from "@/components/admin/app-management/ManageRoomsConfig";
+import TeacherNamesConfig from "@/components/admin/app-management/TeacherNamesConfig";
 import RoomOccupancyView from "@/components/admin/app-management/RoomOccupancyView";
 import ScheduleImportFlow from "@/components/admin/app-management/ScheduleImportFlow";
 import { toast } from "sonner";
@@ -17,6 +19,7 @@ import { bookableRooms, roomName, useScheduleRooms } from "@/lib/schedule/rooms"
 import { useBrand } from "@/lib/useBrand";
 import { addDays, dateKeyOf, formatDateKey, todayKey, weekdayOf } from "@/lib/istDate";
 import { schedulePayload } from "@/lib/schedule/schedulePayload";
+import { coTeachersWithout, teacherNames as namesOfTeachers, teachersLabel, type CoTeacher } from "@/lib/schedule/teachers";
 import { readTimeSlots, timeSlotsPath, type TimeSlot, type TimeSlotView } from "@/lib/schedule/timeSlots";
 import { canEditTimetable } from "@/lib/schedule/timetableAccess";
 
@@ -45,9 +48,12 @@ interface Schedule {
   batch: string;
   batches?: string[];
   batchLabel?: string;
-  roomNumber: number;
+  /** Null when the class has no room. */
+  roomNumber?: number | null;
   teacherName?: string;
   teacherId?: string;
+  coTeachers?: CoTeacher[];
+  notes?: string;
   students?: string[];
 }
 
@@ -184,6 +190,18 @@ function getBatchDisplayLabel(schedule: Partial<Schedule>): string {
   return batches.length > 0 ? batches.join(", ") : "No batch";
 }
 
+const TestBadge = () => (
+  <span className="ml-1 rounded bg-violet-100 px-1 py-px align-middle text-[9px] font-bold uppercase text-violet-700">Test</span>
+);
+
+/** "Extra Class" and the like, under a class in the grids. */
+const CellNotes = ({ notes }: { notes?: string }) =>
+  notes ? (
+    <p className="mt-0.5 truncate text-[10px] text-sky-700" title={notes}>
+      {notes}
+    </p>
+  ) : null;
+
 export default function ScheduleManagement() {
   const CLASS_LEVELS = useClassValues(FALLBACK_CLASS_LEVELS);
   // ── Rooms ─────────────────────────────────────────────────────────────────
@@ -270,8 +288,10 @@ export default function ScheduleManagement() {
     classLevel: "11",
     batch: "",
     batches: [] as string[],
-    roomNumber: 1,
+    roomNumber: 1 as number | null,
     teacherId: "",
+    coTeachers: [] as CoTeacher[],
+    notes: "",
     selectedStudents: [] as string[],
   });
 
@@ -746,6 +766,12 @@ export default function ScheduleManagement() {
     }
   };
 
+  /** On approved leave that day. Leave rows hold the teacher's _id or firebaseUid. */
+  const isTeacherOnLeave = (teacherId: string) => {
+    const uid = teachers.find((t) => t.id === teacherId)?.firebaseUid;
+    return teachersOnLeave.includes(teacherId) || Boolean(uid && teachersOnLeave.includes(uid));
+  };
+
   const openEditModal = (schedule: Schedule) => {
     if (schedule.scheduleType === "regular") {
       const matchingSlot = visibleTimeSlots.find((slot) => slot.start === schedule.startTimeSlot);
@@ -768,8 +794,10 @@ export default function ScheduleManagement() {
       classLevel: schedule.classLevel,
       batch: schedule.batch,
       batches: getScheduleBatches(schedule),
-      roomNumber: schedule.roomNumber,
+      roomNumber: schedule.roomNumber ?? null,
       teacherId: schedule.teacherId || "",
+      coTeachers: schedule.coTeachers || [],
+      notes: schedule.notes || "",
       selectedStudents: schedule.students || [],
     });
     setIsModalOpen(true);
@@ -849,6 +877,8 @@ export default function ScheduleManagement() {
       batches: filterBatch ? [filterBatch] : [],
       roomNumber: defaultRoomNumber,
       teacherId: "",
+      coTeachers: [],
+      notes: "",
       selectedStudents: [],
     });
   };
@@ -1037,8 +1067,9 @@ export default function ScheduleManagement() {
                 cell.value = {
                   richText: [
                     { text: sch.subject + "\n",                          font: { bold: true, size: 11, color: { argb: dc.accent } } },
-                    { text: (sch.teacherName || "Teacher TBA") + "\n",   font: { size: 9, italic: true, color: { argb: C_TEXT_MED } } },
+                    { text: (teachersLabel(sch) || "Teacher TBA") + "\n", font: { size: 9, italic: true, color: { argb: C_TEXT_MED } } },
                     { text: roomName(scheduleRooms, sch.roomNumber),     font: { size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(sch.notes ? [{ text: "\n" + sch.notes,           font: { size: 9, color: { argb: C_TEXT_MED } } }] : []),
                   ],
                 };
                 cell.fill      = solidFill(dc.bg);
@@ -1090,8 +1121,8 @@ export default function ScheduleManagement() {
           });
         });
         const kpiClasses  = allSchs.length;
-        const kpiTeachers = new Set(allSchs.map(s => s.teacherName).filter(Boolean)).size;
-        const kpiRooms    = new Set(allSchs.map(s => s.roomNumber)).size;
+        const kpiTeachers = new Set(allSchs.flatMap(namesOfTeachers)).size;
+        const kpiRooms    = new Set(allSchs.map(s => s.roomNumber).filter(Boolean)).size;
         const kpiBatches  = new Set(allSchs.map(s => `${s._cl}|${s._bn}`)).size;
 
         // ── Helper: fill every cell in a row with a background colour ──────────
@@ -1273,8 +1304,9 @@ export default function ScheduleManagement() {
                 cell.value = {
                   richText: [
                     { text: sch.subject + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
-                    { text: (sch.teacherName || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
+                    { text: (teachersLabel(sch) || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
                     { text: roomName(scheduleRooms, sch.roomNumber), font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(sch.notes ? [{ text: "\n" + sch.notes, font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
                     ...(isCust ? [{ text: "\n★ Special", font: { name: "Calibri", size: 8, bold: true, color: { argb: C_AMBER } } }] : []),
                   ],
                 };
@@ -1313,12 +1345,15 @@ export default function ScheduleManagement() {
         const tNumCols = visibleTimeSlots.length + 1;
 
         // Build teacher → slots map
-        type TeachEntry = { slot: string; subject: string; cl: string; bn: string; room: number };
+        type TeachEntry = { slot: string; subject: string; cl: string; bn: string; room?: number | null };
         const teacherMap: Record<string, TeachEntry[]> = {};
         allSchs.forEach(s => {
-          const t = s.teacherName || "Unassigned";
-          if (!teacherMap[t]) teacherMap[t] = [];
-          teacherMap[t].push({ slot: s.startTimeSlot, subject: s.subject, cl: s._cl, bn: s._bn, room: s.roomNumber });
+          // A class with two teachers is on both their rows.
+          const names = namesOfTeachers(s);
+          (names.length ? names : ["Unassigned"]).forEach(t => {
+            if (!teacherMap[t]) teacherMap[t] = [];
+            teacherMap[t].push({ slot: s.startTimeSlot, subject: s.subject, cl: s._cl, bn: s._bn, room: s.roomNumber });
+          });
         });
         const teacherNames = Object.keys(teacherMap).sort();
 
@@ -1445,8 +1480,9 @@ export default function ScheduleManagement() {
                 cell.value = {
                   richText: [
                     { text: sch.subject + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
-                    { text: (sch.teacherName || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
+                    { text: (teachersLabel(sch) || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
                     { text: roomName(scheduleRooms, sch.roomNumber), font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(sch.notes ? [{ text: "\n" + sch.notes, font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
                     ...(isCust ? [{ text: "\n★ Custom", font: { name: "Calibri", size: 8, bold: true, color: { argb: C_AMBER } } }] : []),
                   ],
                 };
@@ -1566,6 +1602,7 @@ export default function ScheduleManagement() {
                 }}
               />
             )}
+            {canEditClasses && <TeacherNamesConfig />}
           </div>
         </div>
       )}
@@ -1698,6 +1735,7 @@ export default function ScheduleManagement() {
                                 <div className="bg-gradient-to-br from-emerald-50 to-teal-50 border-2 border-emerald-300 rounded-lg p-3 min-h-[80px] hover:shadow-lg transition-shadow duration-200 hover:scale-105 transform">
                                   <p className="font-bold text-sm text-emerald-900 truncate mb-1">
                                     {cell.subject}
+                                    {cell.type === "exam" && <TestBadge />}
                                   </p>
                                   <div className="flex items-center justify-between text-xs text-slate-600 mt-2">
                                     <span className="flex items-center gap-1">
@@ -1708,8 +1746,9 @@ export default function ScheduleManagement() {
                                     </span>
                                   </div>
                                   <p className="text-xs text-slate-600 truncate mt-1 font-medium">
-                                    {cell.teacherName || cell.teacherId || 'TBA'}
+                                    {teachersLabel(cell) || cell.teacherId || 'TBA'}
                                   </p>
+                                  <CellNotes notes={cell.notes} />
                                 </div>
                               ) : (
                                 <div className={`h-full min-h-[80px] w-full flex items-center justify-center opacity-0 ${canEditClasses ? "group-hover:opacity-100" : ""} transition-opacity duration-200`}>
@@ -1882,14 +1921,18 @@ export default function ScheduleManagement() {
                               <div className="bg-white border border-l-4 border-l-emerald-500 border-slate-200 rounded p-1.5 shadow-sm h-full min-h-[60px] hover:shadow-md transition-shadow">
                                 <p className="font-semibold text-xs text-slate-800 truncate leading-tight mb-0.5" title={cell.subject}>
                                   {cell.subject}
+                                  {cell.type === "exam" && <TestBadge />}
                                 </p>
                                 <p className="text-[10px] text-slate-500 truncate" title={getBatchDisplayLabel(cell)}>
                                   {getBatchDisplayLabel(cell)}
                                 </p>
                                 <div className="flex items-center justify-between text-[10px] text-slate-500">
                                   <span className="truncate max-w-[70px]" title={roomName(scheduleRooms, cell.roomNumber)}>{roomName(scheduleRooms, cell.roomNumber)}</span>
-                                  <span className="truncate max-w-[60px]" title={cell.teacherName || cell.teacherId || 'TBA'}>{(cell.teacherName || cell.teacherId || 'TBA')?.split(' ')[0]}</span>
+                                  <span className="truncate max-w-[60px]" title={teachersLabel(cell) || cell.teacherId || 'TBA'}>
+                                    {namesOfTeachers(cell).map((name) => name.split(' ')[0]).join(', ') || cell.teacherId || 'TBA'}
+                                  </span>
                                 </div>
+                                <CellNotes notes={cell.notes} />
                               </div>
                             ) : (
                               <div className={`h-full min-h-[60px] w-full flex items-center justify-center opacity-0 ${canEditClasses ? "group-hover:opacity-100" : ""} text-slate-300`}>
@@ -2030,14 +2073,18 @@ export default function ScheduleManagement() {
                               <div className={`border border-l-4 ${cell.scheduleType === 'custom' ? 'border-l-amber-500 bg-amber-50' : 'border-l-emerald-500 bg-white'} border-slate-200 rounded p-1.5 shadow-sm h-full min-h-[60px] hover:shadow-md transition-shadow`}>
                                 <p className="font-semibold text-xs text-slate-800 truncate leading-tight mb-0.5" title={cell.subject}>
                                   {cell.subject}
+                                  {cell.type === "exam" && <TestBadge />}
                                 </p>
                                 <p className="text-[10px] text-slate-500 truncate" title={getBatchDisplayLabel(cell)}>
                                   {getBatchDisplayLabel(cell)}
                                 </p>
                                 <div className="flex items-center justify-between text-[10px] text-slate-500">
                                   <span className="truncate max-w-[70px]" title={roomName(scheduleRooms, cell.roomNumber)}>{roomName(scheduleRooms, cell.roomNumber)}</span>
-                                  <span className="truncate max-w-[60px]" title={cell.teacherName || cell.teacherId || 'TBA'}>{(cell.teacherName || cell.teacherId || 'TBA')?.split(' ')[0]}</span>
+                                  <span className="truncate max-w-[60px]" title={teachersLabel(cell) || cell.teacherId || 'TBA'}>
+                                    {namesOfTeachers(cell).map((name) => name.split(' ')[0]).join(', ') || cell.teacherId || 'TBA'}
+                                  </span>
                                 </div>
+                                <CellNotes notes={cell.notes} />
                                 {cell.scheduleType === 'custom' && <span className="text-[9px] text-amber-600 font-bold block mt-0.5">Custom</span>}
                               </div>
                             ) : (
@@ -2403,14 +2450,14 @@ export default function ScheduleManagement() {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Room Number
+                      Room
                     </label>
                     <select
-                      value={formData.roomNumber}
+                      value={formData.roomNumber ?? ""}
                       onChange={(e) =>
                         setFormData({
                           ...formData,
-                          roomNumber: Number(e.target.value),
+                          roomNumber: e.target.value ? Number(e.target.value) : null,
                         })
                       }
                       className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
@@ -2419,7 +2466,9 @@ export default function ScheduleManagement() {
                           room's PERMANENT number — what the schedule stores —
                           and the label its current name. Switched-off rooms
                           are not offered, except the one an edited class is
-                          already in, so editing never silently moves a class. */}
+                          already in, so editing never silently moves a class.
+                          A class may also have no room. */}
+                      <option value="">No room</option>
                       {bookableRooms(scheduleRooms, editingSchedule?.roomNumber).map((room) => (
                         <option key={room.number} value={room.number}>
                           {room.name}
@@ -2435,15 +2484,17 @@ export default function ScheduleManagement() {
                     <select
                       value={formData.teacherId}
                       onChange={(e) =>
-                        setFormData({ ...formData, teacherId: e.target.value })
+                        setFormData({
+                          ...formData,
+                          teacherId: e.target.value,
+                          coTeachers: coTeachersWithout(formData.coTeachers, e.target.value),
+                        })
                       }
                       className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                     >
                       <option value="">Select Teacher</option>
                       {teachers.map((t) => {
-                        // Check if teacher is on leave by matching against both _id and firebaseUid
-                        const isOnLeave = teachersOnLeave.includes(t.id) || 
-                                          !!(t.firebaseUid && teachersOnLeave.includes(t.firebaseUid));
+                        const isOnLeave = isTeacherOnLeave(t.id);
                         return (
                           <option 
                             key={t.id} 
@@ -2456,6 +2507,34 @@ export default function ScheduleManagement() {
                         );
                       })}
                     </select>
+                  </div>
+                </div>
+
+                {/* Other teachers & note */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <p className="block text-sm font-medium text-gray-700 mb-1">Other Teachers (Optional)</p>
+                    <CoTeacherPicker
+                      coTeachers={formData.coTeachers}
+                      mainTeacherId={formData.teacherId}
+                      teachers={teachers}
+                      unavailable={(id) => (isTeacherOnLeave(id) ? "on Leave" : undefined)}
+                      onChange={(coTeachers) => setFormData({ ...formData, coTeachers })}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="schedule-notes" className="block text-sm font-medium text-gray-700 mb-1">
+                      Note for students (Optional)
+                    </label>
+                    <input
+                      id="schedule-notes"
+                      type="text"
+                      maxLength={500}
+                      value={formData.notes}
+                      onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                      placeholder="e.g. Extra Class"
+                      className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                    />
                   </div>
                 </div>
 

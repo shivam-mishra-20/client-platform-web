@@ -15,13 +15,16 @@
  * as numbers 1..11 — exactly what every existing class already points at.
  */
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch } from "../api";
+import { readAliases } from "./aliases";
 
 export interface ScheduleRoom {
   number: number;
   name: string;
   capacity: number;
   active: boolean;
+  /** Other ways the daily sheet writes the room ("p2", "staff room p"). */
+  aliases: string[];
   /** Live classes booked into the room. Only present with `?usage=1`. */
   classCount?: number;
 }
@@ -32,6 +35,7 @@ export const FALLBACK_SCHEDULE_ROOMS: ScheduleRoom[] = Array.from({ length: 11 }
   name: `Room ${i + 1}`,
   capacity: 20,
   active: true,
+  aliases: [],
 }));
 
 export function parseRooms(value: unknown): ScheduleRoom[] {
@@ -43,6 +47,7 @@ export function parseRooms(value: unknown): ScheduleRoom[] {
       name: String(r.name),
       capacity: Number(r.capacity) || 0,
       active: r.active !== false,
+      aliases: readAliases(r.aliases),
       ...(r.classCount !== undefined ? { classCount: Number(r.classCount) || 0 } : {}),
     }));
 }
