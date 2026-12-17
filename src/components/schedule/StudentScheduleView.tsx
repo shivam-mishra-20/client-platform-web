@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { apiFetch } from "@/lib/api";
 import { getUser } from "@/lib/auth";
 import { formatDateKey, isDateKey, todayKey } from "@/lib/istDate";
+import { teachersLabel } from "@/lib/schedule/teachers";
 
 interface Schedule {
   _id: string;
@@ -15,8 +16,15 @@ interface Schedule {
   batch: string;
   batches?: string[];
   batchLabel?: string;
-  roomNumber: number;
+  /** Null when the class has no room. */
+  roomNumber?: number | null;
+  /** The room's current name, from the server. */
+  roomName?: string;
   teacherName?: string;
+  /** Everyone else teaching the class. */
+  coTeachers?: { teacherName?: string }[];
+  /** "Extra Class", a chapter, a time change. */
+  notes?: string;
   startTimeSlot: string;
   endTimeSlot: string;
   date?: string;
@@ -44,6 +52,12 @@ function getBatchLabel(schedule: Schedule): string {
     return schedule.batches.join(", ");
   }
   return schedule.batch || "No batch";
+}
+
+/** "Room 4", "Hall A", or nothing when the class has no room. */
+function roomLabel(schedule: Schedule): string {
+  if (schedule.roomNumber === null || schedule.roomNumber === undefined) return "";
+  return schedule.roomName || `Room ${schedule.roomNumber}`;
 }
 
 export default function StudentScheduleView() {
@@ -120,6 +134,9 @@ export default function StudentScheduleView() {
             {schedule.title && (
               <p className="text-sm text-slate-600 mb-2">{schedule.title}</p>
             )}
+            {schedule.notes && (
+              <p className="text-sm font-medium text-slate-700 mb-2">{schedule.notes}</p>
+            )}
             <div className="flex items-center gap-4 text-sm text-slate-700">
               <div className="flex items-center gap-1">
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -129,12 +146,14 @@ export default function StudentScheduleView() {
                   {schedule.startTimeSlot} - {schedule.endTimeSlot}
                 </span>
               </div>
-              <div className="flex items-center gap-1">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-                </svg>
-                <span>Room {schedule.roomNumber}</span>
-              </div>
+              {roomLabel(schedule) && (
+                <div className="flex items-center gap-1">
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                  </svg>
+                  <span>{roomLabel(schedule)}</span>
+                </div>
+              )}
             </div>
           </div>
           
@@ -142,7 +161,7 @@ export default function StudentScheduleView() {
             <div className="ml-4 flex-shrink-0">
               <div className="bg-white rounded-lg px-4 py-2 shadow-sm border border-slate-200">
                 <div className="text-xs text-slate-500 mb-1">Teacher</div>
-                <div className="font-semibold text-slate-800">{schedule.teacherName}</div>
+                <div className="font-semibold text-slate-800">{teachersLabel(schedule)}</div>
               </div>
             </div>
           )}

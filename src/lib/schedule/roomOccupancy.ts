@@ -130,6 +130,10 @@ export function buildOccupancyGrid(payload: RoomOccupancyPayload, slots: Occupan
   const noRoom = byRoom.get(null) ?? [];
   if (noRoom.length) {
     pushRow({ key: "no-room", label: "No room set", room: null, available: false, note: "Classes without a room" }, noRoom);
+    // Classes that share only the LACK of a room are in nobody's way.
+    for (const cell of rows[rows.length - 1].cells) {
+      if (cell.status === "clash") cell.status = "occupied";
+    }
   }
 
   const availableRows = rows.filter((r) => r.available);

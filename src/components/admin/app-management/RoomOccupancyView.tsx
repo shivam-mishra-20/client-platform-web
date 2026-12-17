@@ -307,19 +307,16 @@ export default function RoomOccupancyView({
             ))}
           </div>
 
-          {(grid.summary.clashCells > 0 || grid.summary.withoutRoom > 0) && (
-            <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700 space-y-1">
-              {grid.summary.clashCells > 0 && (
-                <p>
-                  <strong>{grid.summary.clashCells}</strong> slot{grid.summary.clashCells === 1 ? " has" : "s have"} two different classes in the same
-                  room (marked red below).
-                </p>
-              )}
-              {grid.summary.withoutRoom > 0 && (
-                <p>
-                  <strong>{grid.summary.withoutRoom}</strong> class{grid.summary.withoutRoom === 1 ? " has" : "es have"} no room set.
-                </p>
-              )}
+          {grid.summary.clashCells > 0 && (
+            <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">
+              <strong>{grid.summary.clashCells}</strong> slot{grid.summary.clashCells === 1 ? " has" : "s have"} two different classes in the same
+              room (marked red below).
+            </div>
+          )}
+          {/* A class may have no room, so this is for information only. */}
+          {grid.summary.withoutRoom > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">
+              <strong>{grid.summary.withoutRoom}</strong> class{grid.summary.withoutRoom === 1 ? " has" : "es have"} no room set.
             </div>
           )}
 
