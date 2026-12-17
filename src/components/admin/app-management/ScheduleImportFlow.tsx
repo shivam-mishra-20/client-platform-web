@@ -4,10 +4,14 @@ import { motion, AnimatePresence } from "framer-motion";
 import Image from "next/image";
 import {
   DocumentArrowUpIcon,
+  TableCellsIcon,
   XMarkIcon,
   CheckCircleIcon,
 } from "@heroicons/react/24/outline";
 import { apiFetch, API_BASE, authFetch } from "@/lib/api";
+import { todayKey } from "@/lib/istDate";
+import { dayLabel, importFile, sheetFound, type ImportedSheet, type TabChoice } from "@/lib/schedule/sheetImport";
+import SheetTabPicker from "./SheetTabPicker";
 import ScheduleImportReviewPanel, {
   ScheduleImportEntry,
   ScheduleImportIssue,
@@ -33,7 +37,6 @@ interface TimeSlotOption {
 interface ScheduleImportFlowProps {
   isOpen: boolean;
   onClose: () => void;
-  defaultDate: string; // YYYY-MM-DD
   batches: BatchOption[];
   teachers: TeacherOption[];
   visibleTimeSlots: TimeSlotOption[];
@@ -54,8 +57,6 @@ function stageLabel(jobState?: string, stage?: string): string {
   if (jobState === "queued") return stage === "retrying" ? "Retrying…" : "Queued…";
   return "Reading schedule… this can take up to a minute";
 }
-const ACCEPTED_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
-const ACCEPTED_EXTS = [".jpg", ".jpeg", ".png", ".webp"];
 
 interface SavedCounts {
   created: number;
@@ -63,10 +64,33 @@ interface SavedCounts {
   teachersNotified: number;
 }
 
+/** What the server says it found in the photo or the sheet. */
+interface ExtractNotice {
+  warnings: string[];
+  declaredCells: number;
+  totalFound: number;
+  rejectedCount: number;
+  // What the server says it DETECTED, as opposed to what it produced. Without
+  // this, one entry out of a 23x8 grid looked exactly like one entry out of a
+  // one-class day — which is how a reading that stopped after a single cell
+  // reached an admin described as complete.
+  summary: {
+    sections: number;
+    rowLabels: number;
+    timeColumns: number;
+    populatedCells: number;
+    offCells: number;
+    rejectedCells: number;
+    entries: number;
+    needsReview: number;
+    resolved: number;
+  } | null;
+  incomplete: boolean;
+}
+
 export default function ScheduleImportFlow({
   isOpen,
   onClose,
-  defaultDate,
   batches,
   teachers,
   visibleTimeSlots,
@@ -79,7 +103,10 @@ export default function ScheduleImportFlow({
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
-  const [dateHint, setDateHint] = useState(defaultDate);
+  const [selectedKind, setSelectedKind] = useState<"photo" | "excel">("photo");
+  // Set when the workbook's date does not say which tab to read.
+  const [tabChoice, setTabChoice] = useState<TabChoice | null>(null);
+  const [dateHint, setDateHint] = useState(() => todayKey());
   const [extracting, setExtracting] = useState(false);
   const [extractStage, setExtractStage] = useState<string | null>(null);
   const [extractError, setExtractError] = useState<string | null>(null);
@@ -88,33 +115,14 @@ export default function ScheduleImportFlow({
 
   // Review step
   const [imageUrl, setImageUrl] = useState("");
-  const [scheduleDate, setScheduleDate] = useState(defaultDate);
+  // The tab being reviewed; null for a photo.
+  const [sheet, setSheet] = useState<ImportedSheet | null>(null);
+  const [scheduleDate, setScheduleDate] = useState(() => todayKey());
   const [entries, setEntries] = useState<ScheduleImportEntry[]>([]);
   // The backend already reports which transcribed cells it refused to turn into
   // entries. Not rendering it meant a partial extraction looked identical to a
   // complete one, which is why "only some rows came through" went unnoticed.
-  const [extractNotice, setExtractNotice] = useState<{
-    warnings: string[];
-    declaredCells: number;
-    totalFound: number;
-    rejectedCount: number;
-    // What the server says it DETECTED, as opposed to what it produced. Without
-    // this, one entry out of a 23x8 grid looked exactly like one entry out of a
-    // one-class day — which is how a reading that stopped after a single cell
-    // reached an admin described as complete.
-    summary: {
-      sections: number;
-      rowLabels: number;
-      timeColumns: number;
-      populatedCells: number;
-      offCells: number;
-      rejectedCells: number;
-      entries: number;
-      needsReview: number;
-      resolved: number;
-    } | null;
-    incomplete: boolean;
-  } | null>(null);
+  const [extractNotice, setExtractNotice] = useState<ExtractNotice | null>(null);
   // Set when the server judged the reading too thin to trust. One-click save is
   // withheld until the admin explicitly confirms they have checked it.
   const [incompleteAcknowledged, setIncompleteAcknowledged] = useState(false);
@@ -123,6 +131,8 @@ export default function ScheduleImportFlow({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const validateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Excel rows are checked more strictly: a name the sheet uses is never a guess.
+  const importSource = sheet ? "excel" : undefined;
 
   // Done step
   const [savedCounts, setSavedCounts] = useState<SavedCounts | null>(null);
@@ -130,13 +140,17 @@ export default function ScheduleImportFlow({
   // Restore an in-progress review after an accidental close/refresh.
   useEffect(() => {
     if (!isOpen) return;
+    // A page left open overnight would still offer yesterday.
+    if (!selectedFile) setDateHint(todayKey());
     const saved = sessionStorage.getItem(STORAGE_KEY);
     if (!saved) return;
     try {
       const parsed = JSON.parse(saved);
       if (parsed?.entries?.length) {
         setImageUrl(parsed.imageUrl || "");
-        setScheduleDate(parsed.scheduleDate || defaultDate);
+        setSheet(parsed.sheet || null);
+        if (parsed.sheet) setExtractNotice(parsed.notice || null);
+        setScheduleDate(parsed.scheduleDate || todayKey());
         setEntries(parsed.entries);
         setStep("review");
       }
@@ -149,8 +163,16 @@ export default function ScheduleImportFlow({
   // Persist the in-progress review so a refresh doesn't lose a large extraction.
   useEffect(() => {
     if (step !== "review") return;
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ imageUrl, scheduleDate, entries }));
-  }, [step, imageUrl, scheduleDate, entries]);
+    // `sheet` also says these are Excel rows: without it a restored draft would
+    // be checked and saved as a photo's.
+    const draft = { imageUrl, scheduleDate, entries, ...(sheet ? { sheet, notice: extractNotice } : {}) };
+    try {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(draft));
+    } catch {
+      // The browser's storage is full. The review goes on; only a refresh would lose it.
+      sessionStorage.removeItem(STORAGE_KEY);
+    }
+  }, [step, imageUrl, scheduleDate, entries, sheet, extractNotice]);
 
   function clearDraft() {
     sessionStorage.removeItem(STORAGE_KEY);
@@ -165,29 +187,37 @@ export default function ScheduleImportFlow({
   // Debounced server-side conflict validation whenever the draft changes.
   useEffect(() => {
     if (step !== "review") return;
+    // An answer about rows that have changed since is not shown.
+    let current = true;
     if (validateTimer.current) clearTimeout(validateTimer.current);
     validateTimer.current = setTimeout(async () => {
       setValidating(true);
       try {
         const result = (await apiFetch("/schedule/bulk/validate", {
           method: "POST",
-          body: JSON.stringify({ date: scheduleDate, entries }),
+          body: JSON.stringify({ date: scheduleDate, entries, source: importSource }),
         })) as { issues?: ScheduleImportIssue[] } | null;
-        setIssues(result?.issues || []);
+        if (current) setIssues(result?.issues || []);
       } catch (err) {
         console.error("Bulk validate failed:", err);
       } finally {
-        setValidating(false);
+        if (current) setValidating(false);
       }
     }, 600);
     return () => {
+      current = false;
       if (validateTimer.current) clearTimeout(validateTimer.current);
     };
-  }, [step, scheduleDate, entries]);
+  }, [step, scheduleDate, entries, importSource]);
 
   const resetAll = useCallback(() => {
     setStep("upload");
+    sessionStorage.removeItem(STORAGE_KEY);
     setSelectedFile(null);
+    setTabChoice(null);
+    setSheet(null);
+    setValidating(false);
+    setDateHint(todayKey());
     if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
     setFilePreviewUrl(null);
     setExtractError(null);
@@ -200,20 +230,16 @@ export default function ScheduleImportFlow({
   }, [filePreviewUrl]);
 
   const handleFileSelect = useCallback((file: File) => {
-    const name = (file.name || "").toLowerCase();
-    const extOk = ACCEPTED_EXTS.some((ext) => name.endsWith(ext));
-    const mimeOk = ACCEPTED_TYPES.includes(file.type);
-    if (!mimeOk && !extOk) {
-      setExtractError("Unsupported file. Please upload a JPG, PNG, or WEBP photo of the schedule.");
-      return;
-    }
-    if (file.size > 20 * 1024 * 1024) {
-      setExtractError("Image too large. Maximum size is 20MB.");
+    const picked = importFile(file);
+    if (picked.kind === undefined) {
+      setExtractError(picked.error);
       return;
     }
     setExtractError(null);
+    setTabChoice(null);
     setSelectedFile(file);
-    setFilePreviewUrl(URL.createObjectURL(file));
+    setSelectedKind(picked.kind);
+    setFilePreviewUrl(picked.kind === "photo" ? URL.createObjectURL(file) : null);
   }, []);
 
   const handleDrag = useCallback((e: React.DragEvent) => {
@@ -235,6 +261,7 @@ export default function ScheduleImportFlow({
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   function applyExtraction(data: any) {
+    setSheet(null);
     setImageUrl(data.imageUrl);
     setScheduleDate(data.scheduleDate);
     setEntries(data.entries || []);
@@ -334,13 +361,61 @@ export default function ScheduleImportFlow({
     }
   }
 
+  // The sheet's own text needs no AI, so this is answered at once. `tab` is the
+  // admin's pick when the date did not settle it.
+  async function handleReadSheet(tab?: string) {
+    if (!selectedFile) return;
+    setExtracting(true);
+    setExtractStage("Reading the sheet…");
+    setExtractError(null);
+    try {
+      const form = new FormData();
+      form.append("file", selectedFile);
+      form.append("date", dateHint);
+      if (tab) form.append("tab", tab);
+
+      const res = await authFetch(`${API_BASE}/schedule/import-excel`, { method: "POST", body: form });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error(data?.error || "Couldn't read this workbook.");
+      if (data.status === "choose-tab") {
+        setTabChoice({ reason: data.reason, tabs: data.tabs || [] });
+        return;
+      }
+      setTabChoice(null);
+      setImageUrl("");
+      setSheet({
+        fileName: selectedFile.name,
+        tab: data.tab,
+        view: data.sheet,
+        defaultSubjects: data.defaultSubjects || {},
+      });
+      setScheduleDate(data.scheduleDate);
+      setEntries(data.entries || []);
+      setIssues(data.issues || []);
+      setExtractNotice({
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+        declaredCells: data.summary?.populatedCells ?? 0,
+        totalFound: (data.entries || []).length,
+        rejectedCount: 0,
+        summary: data.summary ?? null,
+        incomplete: false,
+      });
+      setStep("review");
+    } catch (err) {
+      setExtractError(err instanceof Error ? err.message : "Couldn't read this workbook.");
+    } finally {
+      setExtracting(false);
+      setExtractStage(null);
+    }
+  }
+
   async function handleConfirmSave() {
     setSaving(true);
     setSaveError(null);
     try {
       const result = (await apiFetch("/schedule/bulk", {
         method: "POST",
-        body: JSON.stringify({ date: scheduleDate, entries }),
+        body: JSON.stringify({ date: scheduleDate, entries, source: importSource }),
       })) as { counts: SavedCounts };
       setSavedCounts(result.counts);
       clearDraft();
@@ -366,7 +441,11 @@ export default function ScheduleImportFlow({
   // genuinely quiet day — so the admin confirms first.
   const saveBlockedByIncomplete = Boolean(extractNotice?.incomplete) && !incompleteAcknowledged;
   const unresolvedCount = entries.filter(
-    (e) => e.needsReview || issues.some((i) => i.tempId === e.tempId)
+    (e) => e.needsReview || issues.some((i) => i.tempId === e.tempId && i.severity !== "info")
+  ).length;
+  // Rows that hold the save back, as opposed to rows worth a second look.
+  const blockedCount = entries.filter((e) =>
+    issues.some((i) => i.tempId === e.tempId && i.severity === "error")
   ).length;
 
   if (!isOpen) return null;
@@ -396,9 +475,11 @@ export default function ScheduleImportFlow({
         >
           <div className="px-4 sm:px-5 py-2.5 border-b border-slate-200 flex items-center justify-between shrink-0">
             <h3 className="text-[15px] font-bold text-slate-800">
-              {step === "review" ? "Review Extracted Schedule" : "Upload Schedule"}
+              {step === "review" ? (sheet ? "Review Schedule" : "Review Extracted Schedule") : "Upload Schedule"}
               {step === "review" && scheduleDate && (
-                <span className="ml-2 text-[13px] font-normal text-slate-500">{scheduleDate}</span>
+                <span className="ml-2 text-[13px] font-normal text-slate-500">
+                  {sheet ? dayLabel(scheduleDate) : scheduleDate}
+                </span>
               )}
             </h3>
             <button
@@ -420,11 +501,17 @@ export default function ScheduleImportFlow({
                   <input
                     type="date"
                     value={dateHint}
-                    onChange={(e) => setDateHint(e.target.value)}
+                    disabled={extracting}
+                    onChange={(e) => {
+                      setDateHint(e.target.value);
+                      setTabChoice(null);
+                    }}
                     className="px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
                   />
-                  <p className="text-xs text-slate-400 mt-1">
-                    Used as a hint — the date printed on the photo is read automatically and preferred when it&apos;s confidently detected.
+                  <p className="text-xs text-slate-500 mt-1">
+                    {selectedFile && selectedKind === "excel"
+                      ? "The workbook's tab with this date is read."
+                      : "Excel: the tab with this date is read. Photo: a hint — the date printed on it is preferred when it's confidently detected."}
                   </p>
                 </div>
 
@@ -433,8 +520,10 @@ export default function ScheduleImportFlow({
                   type="file"
                   onChange={(e) => {
                     if (e.target.files?.[0]) handleFileSelect(e.target.files[0]);
+                    // So the same file, changed in Excel since, can be picked again.
+                    e.target.value = "";
                   }}
-                  accept=".jpg,.jpeg,.png,.webp,image/*"
+                  accept=".xlsx,.jpg,.jpeg,.png,.webp,image/*,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   className="sr-only"
                 />
 
@@ -449,17 +538,21 @@ export default function ScheduleImportFlow({
                 >
                   {selectedFile ? (
                     <div className="space-y-4">
-                      <div className="max-w-2xl mx-auto relative rounded-lg overflow-hidden border-2 border-emerald-200 bg-slate-50">
-                        <Image
-                          src={filePreviewUrl || ""}
-                          alt="Schedule preview"
-                          width={1200}
-                          height={800}
-                          unoptimized
-                          style={{ objectFit: "contain" }}
-                          className="w-full h-auto max-h-[420px] mx-auto"
-                        />
-                      </div>
+                      {filePreviewUrl ? (
+                        <div className="max-w-2xl mx-auto relative rounded-lg overflow-hidden border-2 border-emerald-200 bg-slate-50">
+                          <Image
+                            src={filePreviewUrl}
+                            alt="Schedule preview"
+                            width={1200}
+                            height={800}
+                            unoptimized
+                            style={{ objectFit: "contain" }}
+                            className="w-full h-auto max-h-[420px] mx-auto"
+                          />
+                        </div>
+                      ) : (
+                        <TableCellsIcon className="mx-auto h-12 w-12 text-emerald-600" aria-hidden="true" />
+                      )}
                       <div className="text-center">
                         <p className="text-sm font-medium text-emerald-700">{selectedFile.name}</p>
                         <p className="text-xs text-emerald-600">
@@ -471,13 +564,14 @@ export default function ScheduleImportFlow({
                           onClick={() => fileInputRef.current?.click()}
                           className="px-4 py-2 text-sm text-emerald-600 hover:text-emerald-700 font-medium rounded-lg hover:bg-emerald-50 border border-emerald-200"
                         >
-                          Change Photo
+                          {selectedKind === "excel" ? "Change File" : "Change Photo"}
                         </button>
                         <button
                           onClick={() => {
                             if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
                             setFilePreviewUrl(null);
                             setSelectedFile(null);
+                            setTabChoice(null);
                           }}
                           className="px-4 py-2 text-sm text-red-600 hover:text-red-700 font-medium rounded-lg hover:bg-red-50 border border-red-200"
                         >
@@ -491,7 +585,7 @@ export default function ScheduleImportFlow({
                         <DocumentArrowUpIcon className="w-8 h-8 text-emerald-600" />
                       </div>
                       <p className="text-sm font-medium text-slate-700">
-                        Drag & drop a photo of the daily schedule here
+                        Drag & drop the day&apos;s Excel sheet here, or a photo of it
                       </p>
                       <button
                         onClick={() => fileInputRef.current?.click()}
@@ -499,10 +593,21 @@ export default function ScheduleImportFlow({
                       >
                         Browse Files
                       </button>
-                      <p className="text-xs text-slate-400">JPG, PNG or WEBP · up to 20MB</p>
+                      <p className="text-xs text-slate-500">
+                        Excel (.xlsx) up to 10MB · JPG, PNG or WEBP up to 20MB
+                      </p>
                     </div>
                   )}
                 </div>
+
+                {tabChoice && (
+                  <SheetTabPicker
+                    choice={tabChoice}
+                    dateKey={dateHint}
+                    disabled={extracting}
+                    onPick={handleReadSheet}
+                  />
+                )}
 
                 {extractError && (
                   <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 space-y-1">
@@ -521,8 +626,8 @@ export default function ScheduleImportFlow({
                     Cancel
                   </button>
                   <button
-                    onClick={handleExtract}
-                    disabled={!selectedFile || extracting}
+                    onClick={() => (selectedKind === "excel" ? handleReadSheet() : handleExtract())}
+                    disabled={!selectedFile || extracting || !dateHint}
                     className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-medium hover:bg-emerald-700 shadow-lg shadow-emerald-500/25 disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
                   >
                     {extracting ? (
@@ -533,6 +638,8 @@ export default function ScheduleImportFlow({
                         </svg>
                         {extractStage || "Reading schedule… this can take up to a minute"}
                       </>
+                    ) : selectedFile && selectedKind === "excel" ? (
+                      "Read Sheet"
                     ) : (
                       "Extract Schedule"
                     )}
@@ -546,7 +653,19 @@ export default function ScheduleImportFlow({
                 {/* What was DETECTED, always — not only when something was
                     rejected. A silent summary is what let a one-cell reading of
                     a 23-row timetable pass as a finished job. */}
-                {extractNotice?.summary && (
+                {sheet && extractNotice?.summary && (
+                  <div className="shrink-0 border-b border-slate-200 bg-slate-50 px-4 sm:px-5 py-2 text-[12px] text-slate-700">
+                    <p>{sheetFound(extractNotice.summary)}</p>
+                    {extractNotice.warnings.length > 0 && (
+                      <ul className="mt-1 max-h-24 list-inside list-disc overflow-auto text-amber-800">
+                        {extractNotice.warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                {!sheet && extractNotice?.summary && (
                   <div
                     className={`shrink-0 mx-4 sm:mx-5 mt-3 rounded-lg border px-3 py-2 ${
                       extractNotice.incomplete
@@ -614,6 +733,7 @@ export default function ScheduleImportFlow({
                 <div className="flex-1 overflow-hidden">
                   <ScheduleImportReviewPanel
                     imageUrl={imageUrl}
+                    sheet={sheet}
                     date={scheduleDate}
                     onDateChange={setScheduleDate}
                     entries={entries}
@@ -641,11 +761,15 @@ export default function ScheduleImportFlow({
                     )}
                   </div>
                   <div className="flex items-center gap-3">
-                    {unresolvedCount > 0 && (
+                    {sheet && blockedCount > 0 ? (
+                      <span className="text-[12px] font-medium text-red-700">
+                        {blockedCount} {blockedCount === 1 ? "entry" : "entries"} to fix before saving
+                      </span>
+                    ) : unresolvedCount > 0 ? (
                       <span className="text-[12px] text-amber-700">
                         {unresolvedCount} {unresolvedCount === 1 ? "entry needs" : "entries need"} review
                       </span>
-                    )}
+                    ) : null}
                     <button
                       onClick={handleConfirmSave}
                       disabled={saving || validating || hasBlockingIssue || entries.length === 0 || saveBlockedByIncomplete}
