@@ -84,10 +84,13 @@ function cellFor(sessions: OccupancySession[], slot: OccupancySlot): OccupancyCe
   const inSlot = sessions.filter((s) => overlaps(s, slot));
   if (inSlot.length === 0) return { status: "vacant", sessions: [] };
   // Two different occupancies overlapping EACH OTHER inside this slot. Two
-  // back-to-back half-hour classes inside an hour slot are not a clash.
-  for (let i = 0; i < inSlot.length; i += 1) {
-    for (let j = i + 1; j < inSlot.length; j += 1) {
-      if (overlaps(inSlot[i], inSlot[j])) return { status: "clash", sessions: inSlot };
+  // back-to-back half-hour classes inside an hour slot are not a clash. Nor are
+  // two classes one teacher takes together: the server knows who teaches, so it
+  // says which sessions clash.
+  const clashing = inSlot.filter((s) => s.clash);
+  for (let i = 0; i < clashing.length; i += 1) {
+    for (let j = i + 1; j < clashing.length; j += 1) {
+      if (overlaps(clashing[i], clashing[j])) return { status: "clash", sessions: inSlot };
     }
   }
   return { status: "occupied", sessions: inSlot };

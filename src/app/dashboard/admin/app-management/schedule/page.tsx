@@ -1837,7 +1837,7 @@ export default function ScheduleManagement() {
                   <button
                     onClick={() => setIsImportOpen(true)}
                     className="bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200"
-                    title="Extract a schedule from an uploaded photo"
+                    title="Import a day from its Excel sheet or a photo of it"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M7.5 7.5L12 3m0 0l4.5 4.5M12 3v13.5" />
@@ -2672,7 +2672,6 @@ export default function ScheduleManagement() {
       <ScheduleImportFlow
         isOpen={isImportOpen}
         onClose={() => setIsImportOpen(false)}
-        defaultDate={customDateKey}
         batches={batches}
         teachers={teachers}
         visibleTimeSlots={visibleTimeSlots}
