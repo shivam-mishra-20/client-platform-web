@@ -1,7 +1,8 @@
 /**
  * The admin schedule page's request body, time slots and edit controls
  * (schedule-import phase 2), what the daily sheet added to them (phase 3),
- * importing that sheet (phase 4), and the day's draft and versions (phase 5).
+ * importing that sheet (phase 4), the day's draft and versions (phase 5), and
+ * the published day as people read it (phase 6).
  *
  *   - Picked students are sent as `students` (the API's field). They used to
  *     go as `selectedStudents`, which the API dropped.
@@ -26,7 +27,7 @@
 import fs from "fs";
 import path from "path";
 import { schedulePayload, type ScheduleFormState } from "../src/lib/schedule/schedulePayload";
-import { readTimeSlots, timeSlotsPath } from "../src/lib/schedule/timeSlots";
+import { extraSlots, readTimeSlots, timeSlotsPath } from "../src/lib/schedule/timeSlots";
 import { canEditTimetable } from "../src/lib/schedule/timetableAccess";
 import { readAliases, withAlias } from "../src/lib/schedule/aliases";
 import { coTeachersWithout, teacherNames, teachersLabel } from "../src/lib/schedule/teachers";
@@ -72,6 +73,7 @@ import {
   type DayVersion,
 } from "../src/lib/schedule/scheduleDays";
 import { buildOccupancyGrid, type OccupancySession } from "../src/lib/schedule/roomOccupancy";
+import { audienceLabel, daySourceLabel, readDay, roomLabelOf, updatedLabel, type DayClass, type DayInfo } from "../src/lib/schedule/dayView";
 
 /** A browser store, and an API that answers with a new `updatedAt` each time. */
 function draftDesk() {
@@ -375,6 +377,9 @@ check("the other views ask for themselves", ["morning", "morning2", "all"].map((
 ]);
 const slots = [{ start: "09:00", end: "10:00", label: "9:00 AM - 10:00 AM" }];
 check("a slot list is read as it is", readTimeSlots(slots), slots);
+const long = { start: "09:00", end: "11:00", label: "9:00 AM - 11:00 AM" };
+const odd = { start: "13:30", end: "15:30", label: "1:30 PM - 3:30 PM" };
+check("a two-hour class does not stretch its column; a new start time gets one", extraSlots(slots, [long, odd]), [odd]);
 check("anything else is not a slot list", [readTimeSlots({ error: "x" }), readTimeSlots([{ start: 9 }]), readTimeSlots(null)], [null, null, null]);
 
 console.log("\nWho sees the edit controls");
@@ -480,6 +485,69 @@ check("a published day: how many, and that the weekly timetable stays away", /^C
 check("classes from before versions count as published", /^Clear Wed\?/.test(clearDayQuestion(null, 4, "Wed") ?? ""), true);
 check("a date that only has weekly classes", /^Publish Wed with no classes\?/.test(clearDayQuestion(null, 0, "Wed") ?? ""), true);
 check("a date already without any: nothing to ask", clearDayQuestion(day(), 0, "Wed"), null);
+
+console.log("\nThe published day, as it is read");
+const info = (over: Partial<DayInfo> = {}): DayInfo => ({
+  dateKey: "2026-12-16",
+  dayOfWeek: 3,
+  source: "daily",
+  publishedVersion: 2,
+  publishedAt: "2026-12-16T10:42:00.000Z",
+  updatedAt: "2026-12-16T10:42:00.000Z",
+  ...over,
+});
+const thatEvening = new Date("2026-12-16T13:00:00Z");
+check(
+  "updated today: the time; another day: the day too; published once, or never: nothing",
+  [
+    updatedLabel(info(), thatEvening),
+    updatedLabel(info(), new Date("2026-12-16T19:00:00Z")), // already the 17th in IST
+    updatedLabel(info({ publishedVersion: 1, updatedAt: null }), thatEvening),
+    updatedLabel(null, thatEvening),
+  ],
+  ["Updated at 4:12 PM", "Updated 16 Dec, 4:12 PM", "", ""],
+);
+check(
+  "for staff: the version, or that it is the weekly timetable",
+  [
+    daySourceLabel(info(), thatEvening),
+    daySourceLabel(info({ publishedVersion: 1, updatedAt: null }), thatEvening),
+    daySourceLabel(info({ publishedVersion: null, publishedAt: null, updatedAt: null }), thatEvening),
+    daySourceLabel(info({ source: "weekly", publishedVersion: null, publishedAt: null, updatedAt: null }), thatEvening),
+  ],
+  [
+    "Published, version 2 · Updated at 4:12 PM",
+    "Published, version 1 · 16 Dec, 4:12 PM",
+    "Published",
+    "Nothing is published for this date, so it shows the weekly timetable.",
+  ],
+);
+check(
+  "an older server's bare list is a day without its version",
+  [readDay([{ _id: "a" }]), readDay({ day: info(), classes: [{ _id: "a" }] }).day?.publishedVersion, readDay(null)],
+  [{ day: null, classes: [{ _id: "a" }] }, 2, { day: null, classes: [] }],
+);
+const dayClass = (over: Partial<DayClass>): DayClass => ({
+  _id: "c",
+  type: "class",
+  scheduleType: "custom",
+  subject: "Maths",
+  classLevel: "9",
+  batches: ["Sanyam"],
+  startTimeSlot: "16:30",
+  endTimeSlot: "17:30",
+  ...over,
+});
+check(
+  "who a class is for: the server's words, or put together from an older one's",
+  [audienceLabel(dayClass({ classLabel: "Class 9 · Sanyam, ICSE" })), audienceLabel(dayClass({})), audienceLabel(dayClass({ batches: [] }))],
+  ["Class 9 · Sanyam, ICSE", "Class 9 · Sanyam", "Class 9"],
+);
+check(
+  "a room by its name; nothing for a class without one",
+  [roomLabelOf({ roomNumber: 14, roomName: "P3" }), roomLabelOf({ roomNumber: 4 }), roomLabelOf({ roomNumber: null, roomName: "No room" })],
+  ["P3", "Room 4", ""],
+);
 
 console.log("\nThe draft on the server, and saving a remembered name");
 saving()

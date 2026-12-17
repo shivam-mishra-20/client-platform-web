@@ -7,6 +7,7 @@
  * module lays them against whichever slot set the admin is viewing, so the
  * report always matches the timetable grid on screen.
  */
+import type { DayInfo } from "./dayView";
 import type { ScheduleRoom } from "./rooms";
 import { nowSlotIST, todayKey } from "../istDate";
 
@@ -26,6 +27,8 @@ export interface OccupancySession {
 
 export interface RoomOccupancyPayload {
   date: string;
+  /** Missing from older servers. */
+  day?: DayInfo;
   dayOfWeek: number;
   holiday: { name: string; type: string } | null;
   rooms: ScheduleRoom[];

@@ -12,6 +12,7 @@ import CoTeacherPicker from "@/components/admin/app-management/CoTeacherPicker";
 import ManageRoomsConfig from "@/components/admin/app-management/ManageRoomsConfig";
 import TeacherNamesConfig from "@/components/admin/app-management/TeacherNamesConfig";
 import RoomOccupancyView from "@/components/admin/app-management/RoomOccupancyView";
+import { daySourceLabel, readDay, type DayInfo } from "@/lib/schedule/dayView";
 import ScheduleDayBar from "@/components/admin/app-management/ScheduleDayBar";
 import ScheduleImportFlow from "@/components/admin/app-management/ScheduleImportFlow";
 import ScheduleVersionsPanel from "@/components/admin/app-management/ScheduleVersionsPanel";
@@ -23,7 +24,7 @@ import { addDays, dateKeyOf, formatDateKey, todayKey, weekdayOf } from "@/lib/is
 import { clearDayQuestion, readDayStatus, type DayStatus } from "@/lib/schedule/scheduleDays";
 import { schedulePayload } from "@/lib/schedule/schedulePayload";
 import { coTeachersWithout, teacherNames as namesOfTeachers, teachersLabel, type CoTeacher } from "@/lib/schedule/teachers";
-import { readTimeSlots, timeSlotsPath, type TimeSlot, type TimeSlotView } from "@/lib/schedule/timeSlots";
+import { extraSlots, readTimeSlots, timeSlotsPath, type TimeSlot, type TimeSlotView } from "@/lib/schedule/timeSlots";
 import { canEditTimetable } from "@/lib/schedule/timetableAccess";
 
 // Dynamically import AdminBatchManagement to avoid SSR issues
@@ -197,11 +198,26 @@ const TestBadge = () => (
   <span className="ml-1 rounded bg-violet-100 px-1 py-px align-middle text-[9px] font-bold uppercase text-violet-700">Test</span>
 );
 
+/** The first line of a class in an exported sheet: "Test: Biology". */
+const exportTitle = (s: Pick<Schedule, "type" | "subject">) => (s.type === "exam" ? `Test: ${s.subject}` : s.subject);
+
+/** A class's own hours, when its column does not say them. */
+const OwnTime = ({ time }: { time: string }) =>
+  time ? <p className="text-[10px] font-medium text-slate-700">{time}</p> : null;
+
 /** "Extra Class" and the like, under a class in the grids. */
 const CellNotes = ({ notes }: { notes?: string }) =>
   notes ? (
     <p className="mt-0.5 truncate text-[10px] text-sky-700" title={notes}>
       {notes}
+    </p>
+  ) : null;
+
+const HiddenClasses = ({ count }: { count: number }) =>
+  count ? (
+    <p className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-sky-800">
+      <strong>{count}</strong> class{count === 1 ? " is" : "es are"} outside the time slots shown. Choose{" "}
+      <strong>All Slots</strong> in Time Slots above to include {count === 1 ? "it" : "them"}.
     </p>
   ) : null;
 
@@ -272,6 +288,8 @@ export default function ScheduleManagement() {
   const [dayStatus, setDayStatus] = useState<
     { dateKey: string; day: DayStatus | null; failed: boolean; classes: number } | null
   >(null);
+  // What the Daily View's classes come from: a published day, or the weekly timetable.
+  const [viewedDay, setViewedDay] = useState<DayInfo | null>(null);
   const [editingSchedule, setEditingSchedule] = useState<Schedule | null>(null);
   const [teachersOnLeave, setTeachersOnLeave] = useState<string[]>([]); // Teacher IDs on approved leave
   const [allowCustomRegularTime, setAllowCustomRegularTime] = useState(false);
@@ -367,9 +385,26 @@ export default function ScheduleManagement() {
   }, [dynamicTimeSlots, timeSlots, timeSlotView, activeTab, timetableGrid]);
 
   const visibleTimeSlots = useMemo(
-    () => mergeTimeSlotCollections(timeSlots, filteredDynamicTimeSlots),
+    () => mergeTimeSlotCollections(timeSlots, extraSlots(timeSlots, filteredDynamicTimeSlots)),
     [timeSlots, filteredDynamicTimeSlots]
   );
+
+  // Start times of the day's classes (Custom and Daily tabs). Those at no column
+  // on screen are counted: the Evening view hides the morning block, and the
+  // grid alone would not say so.
+  const [dayStarts, setDayStarts] = useState<string[]>([]);
+  const hiddenClasses = useMemo(() => {
+    const shown = new Set(visibleTimeSlots.map((slot) => slot.start));
+    return dayStarts.filter((start) => !shown.has(start)).length;
+  }, [dayStarts, visibleTimeSlots]);
+
+  /** The class's own time, when it does not end with its column: "5:30 PM - 7:30 PM". */
+  const ownTime = (s: Pick<Schedule, "startTimeSlot" | "endTimeSlot">) => {
+    const column = visibleTimeSlots.find((slot) => slot.start === s.startTimeSlot);
+    return column && s.endTimeSlot && column.end !== s.endTimeSlot
+      ? buildTimeSlot(s.startTimeSlot, s.endTimeSlot).label
+      : "";
+  };
 
   const getDefaultEndTime = (start: string) => {
     const matchingSlot = visibleTimeSlots.find((slot) => slot.start === start);
@@ -539,13 +574,17 @@ export default function ScheduleManagement() {
             .filter((s) => s.startTimeSlot && s.endTimeSlot)
             .map((s) => buildTimeSlot(s.startTimeSlot, s.endTimeSlot));
           setDynamicTimeSlots(mergeTimeSlotCollections(customSlots));
+          setDayStarts(customSlots.map((slot) => slot.start));
         } else {
           setDynamicTimeSlots([]);
+          setDayStarts([]);
         }
         setTimetableGrid(grid);
       } else if (activeTab === "daily_view") {
         const dateStr = dateOverride || customDateKey;
-        const schedules = await apiFetch(`/schedule/institute-view?date=${dateStr}`);
+        const answer = readDay(await apiFetch(`/schedule/institute-view?with=day&date=${dateStr}`));
+        const schedules = answer.classes as unknown as Schedule[];
+        setViewedDay(answer.day);
         
         const grid: Record<string, Record<string, Record<string, Schedule>>> = {};
         if (Array.isArray(schedules)) {
@@ -561,12 +600,14 @@ export default function ScheduleManagement() {
              });
           });
 
-          const dailySlots = (schedules as Schedule[])
+          const dailySlots = schedules
             .filter((s) => s.startTimeSlot && s.endTimeSlot)
             .map((s) => buildTimeSlot(s.startTimeSlot, s.endTimeSlot));
           setDynamicTimeSlots(mergeTimeSlotCollections(dailySlots));
+          setDayStarts(dailySlots.map((slot) => slot.start));
         } else {
           setDynamicTimeSlots([]);
+          setDayStarts([]);
         }
         setTimetableGrid(grid);
       }
@@ -574,6 +615,7 @@ export default function ScheduleManagement() {
       console.error("Failed to load timetable:", error);
       setTimetableGrid({});
       setDynamicTimeSlots([]);
+      setDayStarts([]);
     }
   };
 
@@ -1082,9 +1124,10 @@ export default function ScheduleManagement() {
               if (sch) {
                 cell.value = {
                   richText: [
-                    { text: sch.subject + "\n",                          font: { bold: true, size: 11, color: { argb: dc.accent } } },
+                    { text: exportTitle(sch) + "\n",                          font: { bold: true, size: 11, color: { argb: dc.accent } } },
                     { text: (teachersLabel(sch) || "Teacher TBA") + "\n", font: { size: 9, italic: true, color: { argb: C_TEXT_MED } } },
                     { text: roomName(scheduleRooms, sch.roomNumber),     font: { size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(ownTime(sch) ? [{ text: "\n" + ownTime(sch), font: { size: 9, color: { argb: C_TEXT_MED } } }] : []),
                     ...(sch.notes ? [{ text: "\n" + sch.notes,           font: { size: 9, color: { argb: C_TEXT_MED } } }] : []),
                   ],
                 };
@@ -1319,9 +1362,10 @@ export default function ScheduleManagement() {
                 const isCust = sch.scheduleType === "custom";
                 cell.value = {
                   richText: [
-                    { text: sch.subject + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
+                    { text: exportTitle(sch) + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
                     { text: (teachersLabel(sch) || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
                     { text: roomName(scheduleRooms, sch.roomNumber), font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(ownTime(sch) ? [{ text: "\n" + ownTime(sch), font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
                     ...(sch.notes ? [{ text: "\n" + sch.notes, font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
                     ...(isCust ? [{ text: "\n★ Special", font: { name: "Calibri", size: 8, bold: true, color: { argb: C_AMBER } } }] : []),
                   ],
@@ -1361,14 +1405,23 @@ export default function ScheduleManagement() {
         const tNumCols = visibleTimeSlots.length + 1;
 
         // Build teacher → slots map
-        type TeachEntry = { slot: string; subject: string; cl: string; bn: string; room?: number | null };
+        type TeachEntry = { slot: string; subject: string; cl: string; who: string[]; room?: number | null; time: string };
+        const classWithBatch = (cl: string, bn: string) => `Class ${cl}${bn ? ` · ${bn}` : ""}`;
         const teacherMap: Record<string, TeachEntry[]> = {};
         allSchs.forEach(s => {
           // A class with two teachers is on both their rows.
           const names = namesOfTeachers(s);
           (names.length ? names : ["Unassigned"]).forEach(t => {
             if (!teacherMap[t]) teacherMap[t] = [];
-            teacherMap[t].push({ slot: s.startTimeSlot, subject: s.subject, cl: s._cl, bn: s._bn, room: s.roomNumber });
+            // Batches taught together (one subject, one room) are one class here.
+            const subject = exportTitle(s);
+            const together = teacherMap[t].find((e) => e.slot === s.startTimeSlot && e.subject === subject && e.room === s.roomNumber);
+            if (together) {
+              const who = classWithBatch(s._cl, s._bn);
+              if (!together.who.includes(who)) together.who.push(who);
+            } else {
+              teacherMap[t].push({ slot: s.startTimeSlot, subject, cl: s._cl, who: [classWithBatch(s._cl, s._bn)], room: s.roomNumber, time: ownTime(s) });
+            }
           });
         });
         const teacherNames = Object.keys(teacherMap).sort();
@@ -1393,7 +1446,7 @@ export default function ScheduleManagement() {
         teacherNames.forEach((teacher, idx) => {
           const rowBg = idx % 2 === 0 ? C_WHITE : C_GRAY_LIGHT;
           const row = tWs.addRow([teacher, ...visibleTimeSlots.map(() => "")]);
-          row.height = 60;
+          row.height = 60 * Math.max(1, ...visibleTimeSlots.map((slot) => (teacherMap[teacher] ?? []).filter((e) => e.slot === slot.start).length));
           row.eachCell({ includeEmpty: true }, (cell, col) => {
             if (col === 1) {
               cell.value     = teacher;
@@ -1403,15 +1456,18 @@ export default function ScheduleManagement() {
               cell.border    = { top:{style:"thin",color:{argb:C_GRAY_MID}}, left:{style:"thick",color:{argb:C_EMERALD}}, bottom:{style:"thin",color:{argb:C_GRAY_MID}}, right:{style:"medium",color:{argb:C_GRAY_DARK}} };
             } else {
               const slot = visibleTimeSlots[col - 2];
-              const entry = teacherMap[teacher]?.find(e => e.slot === slot?.start);
+              // More than one only on the row of classes without a teacher.
+              const entries = (teacherMap[teacher] ?? []).filter(e => e.slot === slot?.start);
+              const entry = entries[0];
               if (entry) {
                 const cp = CP[entry.cl] ?? CP["12"];
                 cell.value = {
-                  richText: [
-                    { text: entry.subject + "\n",                                    font: { name: "Calibri", bold: true, size: 11, color: { argb: cp.dark } } },
-                    { text: `Class ${entry.cl}${entry.bn ? " · " + entry.bn : ""}\n`, font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } },
-                    { text: roomName(scheduleRooms, entry.room),                     font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
-                  ],
+                  richText: entries.flatMap((e, i) => [
+                    { text: (i ? "\n\n" : "") + e.subject + "\n",                      font: { name: "Calibri", bold: true, size: 11, color: { argb: cp.dark } } },
+                    { text: e.who.join(" + ") + "\n",                                  font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } },
+                    { text: roomName(scheduleRooms, e.room),                         font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(e.time ? [{ text: "\n" + e.time,                               font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
+                  ]),
                 };
                 cell.fill      = solidFill(cp.pale);
                 cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
@@ -1495,9 +1551,10 @@ export default function ScheduleManagement() {
                 const isCust = sch.scheduleType === "custom";
                 cell.value = {
                   richText: [
-                    { text: sch.subject + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
+                    { text: exportTitle(sch) + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
                     { text: (teachersLabel(sch) || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
                     { text: roomName(scheduleRooms, sch.roomNumber), font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(ownTime(sch) ? [{ text: "\n" + ownTime(sch), font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
                     ...(sch.notes ? [{ text: "\n" + sch.notes, font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
                     ...(isCust ? [{ text: "\n★ Custom", font: { name: "Calibri", size: 8, bold: true, color: { argb: C_AMBER } } }] : []),
                   ],
@@ -1764,6 +1821,7 @@ export default function ScheduleManagement() {
                                   <p className="text-xs text-slate-600 truncate mt-1 font-medium">
                                     {teachersLabel(cell) || cell.teacherId || 'TBA'}
                                   </p>
+                                  <OwnTime time={ownTime(cell)} />
                                   <CellNotes notes={cell.notes} />
                                 </div>
                               ) : (
@@ -1891,6 +1949,7 @@ export default function ScheduleManagement() {
               onShowVersions={() => setVersionsOf(customDateKey)}
             />
           )}
+          <HiddenClasses count={hiddenClasses} />
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
             <div className="overflow-x-auto">
@@ -1958,6 +2017,7 @@ export default function ScheduleManagement() {
                                     {namesOfTeachers(cell).map((name) => name.split(' ')[0]).join(', ') || cell.teacherId || 'TBA'}
                                   </span>
                                 </div>
+                                <OwnTime time={ownTime(cell)} />
                                 <CellNotes notes={cell.notes} />
                               </div>
                             ) : (
@@ -2032,6 +2092,11 @@ export default function ScheduleManagement() {
               Export Excel
             </button>
           </div>
+
+          {viewedDay?.dateKey === customDateKey && (
+            <p className="text-sm font-medium text-slate-600">{daySourceLabel(viewedDay)}</p>
+          )}
+          <HiddenClasses count={hiddenClasses} />
 
           {/* Same Table Structure as Custom View (Read Only or Editable?) - Editable is fine */}
           <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
@@ -2110,6 +2175,7 @@ export default function ScheduleManagement() {
                                     {namesOfTeachers(cell).map((name) => name.split(' ')[0]).join(', ') || cell.teacherId || 'TBA'}
                                   </span>
                                 </div>
+                                <OwnTime time={ownTime(cell)} />
                                 <CellNotes notes={cell.notes} />
                                 {cell.scheduleType === 'custom' && <span className="text-[9px] text-amber-600 font-bold block mt-0.5">Custom</span>}
                               </div>

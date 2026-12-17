@@ -6,12 +6,14 @@
  * Read-only. Data: `GET /schedule/room-occupancy?date=YYYY-MM-DD` (an IST
  * date: that date's daily schedule if it has one, else the weekly classes for
  * the weekday — the same rule as every schedule view), laid against the time
- * slots the page is currently showing.
+ * slots the page is currently showing. The last row names the rooms free in
+ * each slot.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
 import { addDays, formatDateKey, todayKey } from "@/lib/istDate";
+import { daySourceLabel } from "@/lib/schedule/dayView";
 import {
   buildOccupancyGrid,
   currentSlotIndex,
@@ -35,7 +37,7 @@ interface RoomOccupancyViewProps {
 
 function sessionLine(s: OccupancySession, classLabel: (key: string) => string): string {
   const who = [classLabel(s.classLevel), s.batches.join(", ")].filter(Boolean).join(" · ");
-  return `${s.subject} — ${who}${s.teacherName ? ` — ${s.teacherName}` : ""}`;
+  return `${s.kind === "exam" ? "Test: " : ""}${s.subject} — ${who}${s.teacherName ? ` — ${s.teacherName}` : ""}`;
 }
 
 function cellTitle(cell: OccupancyCell, classLabel: (key: string) => string): string {
@@ -212,7 +214,7 @@ export default function RoomOccupancyView({
           room: nameOf(s.roomNumber),
           start: s.start,
           end: s.end,
-          subject: s.subject,
+          subject: s.kind === "exam" ? `Test: ${s.subject}` : s.subject,
           classLevel: classLabel(s.classLevel),
           batches: s.batches.join(", "),
           teacher: s.teacherName,
@@ -279,6 +281,8 @@ export default function RoomOccupancyView({
       </div>
 
       {error && <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700 font-medium">{error}</div>}
+
+      {payload?.day && <p className="text-sm font-medium text-slate-600">{daySourceLabel(payload.day)}</p>}
 
       {payload?.holiday && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">
@@ -389,7 +393,10 @@ export default function RoomOccupancyView({
                                 {cell.status === "clash" && <p className="text-[9px] font-bold text-red-600 uppercase">Clash</p>}
                                 {cell.sessions.map((s) => (
                                   <div key={s.ids.join("+")} className="leading-tight">
-                                    <p className="font-semibold text-xs text-slate-800 truncate">{s.subject}</p>
+                                    <p className="font-semibold text-xs text-slate-800 truncate">
+                                      {s.kind === "exam" && <span className="text-rose-700">Test: </span>}
+                                      {s.subject}
+                                    </p>
                                     <p className="text-[10px] text-slate-600 truncate">
                                       {[classLabel(s.classLevel), s.batches.join(", ")].filter(Boolean).join(" · ")}
                                     </p>
@@ -403,16 +410,16 @@ export default function RoomOccupancyView({
                       </tr>
                     ))}
                     <tr className="bg-emerald-50/60">
-                      <td className="px-4 py-2 sticky left-0 bg-emerald-50 border-r border-slate-200 z-10 text-xs font-bold text-emerald-800">
-                        Vacant rooms
+                      <td className="px-4 py-2 sticky left-0 bg-emerald-50 border-r border-slate-200 z-10 text-xs font-bold text-emerald-800 align-top">
+                        Free rooms
                       </td>
                       {grid.freeBySlot.map((free, i) => (
                         <td
                           key={slots[i].start}
-                          className="px-2 py-2 border-r border-slate-100 text-center text-xs font-semibold text-emerald-800"
-                          title={free.map((r) => r.name).join(", ") || "None"}
+                          className="px-2 py-2 border-r border-slate-100 text-center text-xs text-emerald-800 align-top"
                         >
-                          {free.length}
+                          <span className="block font-bold">{free.length || "None"}</span>
+                          {free.map((r) => r.name).join(", ")}
                         </td>
                       ))}
                     </tr>
