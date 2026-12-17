@@ -20,6 +20,7 @@ import {
   type NameOffer,
 } from "@/lib/schedule/rememberName";
 import { roomName, useScheduleRooms } from "@/lib/schedule/rooms";
+import { isScheduleDate } from "@/lib/schedule/scheduleDays";
 import {
   batchesOf,
   cellRef,
@@ -177,6 +178,8 @@ const RULE_LABELS: Record<string, string> = {
   timeOrder: "Time",
   roomDoubleBooking: "Room clash",
   teacherDoubleBooking: "Teacher clash",
+  duplicateClass: "Same class twice",
+  teacherOnLeave: "On leave",
   roomSharedWithoutTeacher: "Room shared",
   teacherSharedWithoutRoom: "Teacher shared",
 };
@@ -235,6 +238,9 @@ export default function ScheduleImportReviewPanel({
   timeSlots,
   classLevels,
 }: ScheduleImportReviewPanelProps) {
+  // A year passes through 0002 and 0020 while it is typed; those are not used.
+  const [typedDate, setTypedDate] = useState(date);
+  useEffect(() => setTypedDate(date), [date]);
   const [zoom, setZoom] = useState(1);
   const [fitWidth, setFitWidth] = useState(true);
   const [filter, setFilter] = useState<FilterKind>("all");
@@ -678,8 +684,11 @@ export default function ScheduleImportReviewPanel({
             <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Date</span>
             <input
               type="date"
-              value={date}
-              onChange={(e) => onDateChange(e.target.value)}
+              value={typedDate}
+              onChange={(e) => {
+                setTypedDate(e.target.value);
+                if (isScheduleDate(e.target.value)) onDateChange(e.target.value);
+              }}
               className="px-2 py-1 rounded border border-slate-300 text-[13px] focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
           </div>

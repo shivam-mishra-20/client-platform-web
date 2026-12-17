@@ -12,12 +12,15 @@ import CoTeacherPicker from "@/components/admin/app-management/CoTeacherPicker";
 import ManageRoomsConfig from "@/components/admin/app-management/ManageRoomsConfig";
 import TeacherNamesConfig from "@/components/admin/app-management/TeacherNamesConfig";
 import RoomOccupancyView from "@/components/admin/app-management/RoomOccupancyView";
+import ScheduleDayBar from "@/components/admin/app-management/ScheduleDayBar";
 import ScheduleImportFlow from "@/components/admin/app-management/ScheduleImportFlow";
+import ScheduleVersionsPanel from "@/components/admin/app-management/ScheduleVersionsPanel";
 import { toast } from "sonner";
 import { useClassLevels, useClassValues, useTenant } from "@/lib/tenant/context";
 import { bookableRooms, roomName, useScheduleRooms } from "@/lib/schedule/rooms";
 import { useBrand } from "@/lib/useBrand";
 import { addDays, dateKeyOf, formatDateKey, todayKey, weekdayOf } from "@/lib/istDate";
+import { clearDayQuestion, readDayStatus, type DayStatus } from "@/lib/schedule/scheduleDays";
 import { schedulePayload } from "@/lib/schedule/schedulePayload";
 import { coTeachersWithout, teacherNames as namesOfTeachers, teachersLabel, type CoTeacher } from "@/lib/schedule/teachers";
 import { readTimeSlots, timeSlotsPath, type TimeSlot, type TimeSlotView } from "@/lib/schedule/timeSlots";
@@ -260,7 +263,15 @@ export default function ScheduleManagement() {
   const [timeSlotView, setTimeSlotView] = useState<TimeSlotView>("evening");
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isImportOpen, setIsImportOpen] = useState(false);
+  // The import screen, while it is open: the date it starts from, and whether
+  // it goes on with that date's draft.
+  const [importing, setImporting] = useState<{ dateKey: string; openDraft: boolean } | null>(null);
+  const [versionsOf, setVersionsOf] = useState<string | null>(null);
+  // Whether the date on the Custom tab is published or being drafted, and how
+  // many classes it has. Kept with its date: an answer for another is not shown.
+  const [dayStatus, setDayStatus] = useState<
+    { dateKey: string; day: DayStatus | null; failed: boolean; classes: number } | null
+  >(null);
   const [editingSchedule, setEditingSchedule] = useState<Schedule | null>(null);
   const [teachersOnLeave, setTeachersOnLeave] = useState<string[]>([]); // Teacher IDs on approved leave
   const [allowCustomRegularTime, setAllowCustomRegularTime] = useState(false);
@@ -497,7 +508,17 @@ export default function ScheduleManagement() {
         );
       } else if (activeTab === "custom") {
         const dateStr = dateOverride || customDateKey;
-        const schedules = await apiFetch(`/schedule?scheduleType=custom&startDate=${dateStr}&endDate=${dateStr}`);
+        const [schedules, status] = await Promise.all([
+          apiFetch(`/schedule?scheduleType=custom&startDate=${dateStr}&endDate=${dateStr}`),
+          // Drafts are for those who can publish them; the API refuses others.
+          canEditClasses
+            ? readDayStatus(dateStr, apiFetch).then(
+                (day) => ({ dateKey: dateStr, day, failed: false }),
+                () => ({ dateKey: dateStr, day: null, failed: true })
+              )
+            : null,
+        ]);
+        setDayStatus(status && { ...status, classes: Array.isArray(schedules) ? schedules.length : 0 });
         
         const grid: Record<string, Record<string, Record<string, Schedule>>> = {};
         if (Array.isArray(schedules)) {
@@ -554,6 +575,15 @@ export default function ScheduleManagement() {
       setTimetableGrid({});
       setDynamicTimeSlots([]);
     }
+  };
+
+  /**
+   * Show a day as it is now. The date is passed on as well as set, because the
+   * state change lands on the next render and this refresh happens now.
+   */
+  const showDay = (dateKey: string) => {
+    setCustomDateKey(dateKey);
+    loadTimetable(dateKey);
   };
 
   const loadSchedules = async () => {
@@ -651,8 +681,10 @@ export default function ScheduleManagement() {
    * classes that were never really theirs. The endpoint sends none, which is
    * the reason it exists rather than this looping over DELETE /:id.
    *
-   * Weekly (regular) slots are untouched — one bad Tuesday must not cancel
-   * every future Tuesday.
+   * The date is published without classes, so the weekly timetable does not
+   * show on it either. The weekly slots themselves are untouched — one bad
+   * Tuesday must not cancel every future Tuesday — and the version before can
+   * be restored.
    */
   const handleClearDay = async () => {
     const dateStr = customDateKey;
@@ -662,33 +694,17 @@ export default function ScheduleManagement() {
       month: "long",
       year: "numeric",
     });
-    const count = Object.values(timetableGrid).reduce(
-      (n, byBatch) =>
-        n +
-        Object.values(byBatch as Record<string, Record<string, Schedule>>).reduce(
-          (m, slots) => m + Object.keys(slots).length,
-          0
-        ),
-      0
-    );
-    if (count === 0) {
-      toast("No classes scheduled on this date.");
+    if (dayStatus?.dateKey !== dateStr) {
+      // What would be cleared is not known, so it cannot be asked about.
+      toast("This date's classes have not loaded yet. Try again in a moment.");
       return;
     }
-    if (
-      !confirm(
-        `Clear all classes on ${dateLabel}?
-
-` +
-          `${count} class${count === 1 ? "" : "es"} will be removed from this date. ` +
-          `No notification is sent to students or teachers.
-
-` +
-          `Weekly (regular) classes are not affected.`
-      )
-    ) {
+    const question = clearDayQuestion(dayStatus.day, dayStatus.classes, dateLabel);
+    if (!question) {
+      toast("There are no classes on this date already.");
       return;
     }
+    if (!confirm(question)) return;
 
     setClearingDay(true);
     try {
@@ -1827,7 +1843,7 @@ export default function ScheduleManagement() {
                     onClick={handleClearDay}
                     disabled={clearingDay}
                     className="bg-white hover:bg-red-50 text-red-600 border border-red-200 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                    title="Remove every class on this date. No notifications are sent."
+                    title="Publish this date without classes. No notifications are sent."
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
@@ -1835,7 +1851,7 @@ export default function ScheduleManagement() {
                     {clearingDay ? "Clearing…" : "Clear Day"}
                   </button>
                   <button
-                    onClick={() => setIsImportOpen(true)}
+                    onClick={() => setImporting({ dateKey: customDateKey, openDraft: false })}
                     className="bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200"
                     title="Import a day from its Excel sheet or a photo of it"
                   >
@@ -1865,6 +1881,16 @@ export default function ScheduleManagement() {
               )}
             </div>
           </div>
+
+          {canEditClasses && dayStatus?.dateKey === customDateKey && (
+            <ScheduleDayBar
+              day={dayStatus.day}
+              failed={dayStatus.failed}
+              empty={dayStatus.classes === 0}
+              onContinueDraft={() => setImporting({ dateKey: customDateKey, openDraft: true })}
+              onShowVersions={() => setVersionsOf(customDateKey)}
+            />
+          )}
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
             <div className="overflow-x-auto">
@@ -2669,24 +2695,36 @@ export default function ScheduleManagement() {
         )}
       </AnimatePresence>
 
-      <ScheduleImportFlow
-        isOpen={isImportOpen}
-        onClose={() => setIsImportOpen(false)}
-        batches={batches}
-        teachers={teachers}
-        visibleTimeSlots={visibleTimeSlots}
-        classLevels={CLASS_LEVELS}
-        onImported={(importedDate) => {
-          // Show the day that was just imported. The date is passed explicitly
-          // as well as set, because the state change lands on the next render
-          // and this refresh happens now.
-          setCustomDateKey(importedDate);
-          setActiveTab("custom");
-          loadTimetable(importedDate);
-          loadSchedules();
-          setIsImportOpen(false);
-        }}
-      />
+      {importing && (
+        <ScheduleImportFlow
+          {...importing}
+          batches={batches}
+          teachers={teachers}
+          visibleTimeSlots={visibleTimeSlots}
+          classLevels={CLASS_LEVELS}
+          onClose={(draftDate) => {
+            setImporting(null);
+            showDay(draftDate ?? customDateKey);
+          }}
+          onPublished={(publishedDate) => {
+            setImporting(null);
+            showDay(publishedDate);
+            loadSchedules();
+          }}
+        />
+      )}
+
+      {versionsOf && (
+        <ScheduleVersionsPanel
+          dateKey={versionsOf}
+          onClose={() => setVersionsOf(null)}
+          onRestored={() => {
+            setVersionsOf(null);
+            showDay(versionsOf);
+            loadSchedules();
+          }}
+        />
+      )}
     </div>
   );
 }

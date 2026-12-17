@@ -1,6 +1,6 @@
 /**
  * Who may add, change and delete classes: the same two permissions the API
- * requires for create, edit, delete, Clear Day and bulk import
+ * requires for create, edit, delete, Clear Day, importing and publishing
  * (central-be scheduleRoutes `requireTimetableEditor`). Teachers hold
  * schedule.manage but not classes.manage, so they read the timetable and
  * nothing more.
