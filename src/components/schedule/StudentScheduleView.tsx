@@ -1,83 +1,84 @@
 "use client";
-import React, { useState, useEffect } from "react";
+/**
+ * "My Schedule" for students and teachers: one day's classes, today's first.
+ * Whose classes they are is decided by the server; a teacher gets a combined
+ * class once, with every batch in it.
+ */
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { apiFetch } from "@/lib/api";
 import { getUser } from "@/lib/auth";
-import { formatDateKey, isDateKey, todayKey } from "@/lib/istDate";
+import { addDays, formatDateKey, todayKey } from "@/lib/istDate";
+import {
+  audienceLabel,
+  isTest,
+  readDay,
+  roomLabelOf,
+  updatedLabel,
+  type DayClass,
+  type DayInfo,
+} from "@/lib/schedule/dayView";
 import { teachersLabel } from "@/lib/schedule/teachers";
 
-interface Schedule {
-  _id: string;
-  title?: string;
-  scheduleType: "regular" | "custom";
-  type: "class" | "exam" | "event" | "holiday";
-  subject: string;
-  classLevel: string;
-  batch: string;
-  batches?: string[];
-  batchLabel?: string;
-  /** Null when the class has no room. */
-  roomNumber?: number | null;
-  /** The room's current name, from the server. */
-  roomName?: string;
-  teacherName?: string;
-  /** Everyone else teaching the class. */
-  coTeachers?: { teacherName?: string }[];
-  /** "Extra Class", a chapter, a time change. */
-  notes?: string;
-  startTimeSlot: string;
-  endTimeSlot: string;
-  date?: string;
-  dayOfWeek?: number;
-  status?: "completed" | "ongoing" | "upcoming";
+interface ShownDay {
+  dateKey: string;
+  day: DayInfo | null;
+  classes: DayClass[];
+  currentClass: DayClass | null;
+  nextClass: DayClass | null;
 }
 
-interface LiveSchedule {
-  currentClass: Schedule | null;
-  nextClass: Schedule | null;
-  todaySchedule: Schedule[];
-  currentTime: string;
-  /** Today in IST, "YYYY-MM-DD" (sent by the server). */
-  dateKey?: string;
-  dayOfWeek: number;
-  currentSlot: string | null;
-  nextSlot: string | null;
-}
-
-const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-function getBatchLabel(schedule: Schedule): string {
-  if (schedule.batchLabel) return schedule.batchLabel;
-  if (Array.isArray(schedule.batches) && schedule.batches.length > 0) {
-    return schedule.batches.join(", ");
+/** Today comes from `/live`, which also says which class is on; any other day from `/day-view`. */
+async function fetchDay(dateKey: string): Promise<ShownDay> {
+  if (dateKey !== todayKey()) {
+    const answer = readDay(await apiFetch(`/schedule/day-view?with=day&date=${dateKey}`));
+    return { dateKey, ...answer, currentClass: null, nextClass: null };
   }
-  return schedule.batch || "No batch";
+  const live = (await apiFetch("/schedule/live")) as {
+    day?: DayInfo;
+    todaySchedule?: DayClass[];
+    currentClass?: DayClass | null;
+    nextClass?: DayClass | null;
+  };
+  return {
+    dateKey,
+    day: live.day ?? null,
+    classes: live.todaySchedule ?? [],
+    currentClass: live.currentClass ?? null,
+    nextClass: live.nextClass ?? null,
+  };
 }
 
-/** "Room 4", "Hall A", or nothing when the class has no room. */
-function roomLabel(schedule: Schedule): string {
-  if (schedule.roomNumber === null || schedule.roomNumber === undefined) return "";
-  return schedule.roomName || `Room ${schedule.roomNumber}`;
-}
+const STATUS_LABEL = { past: "Finished", ongoing: "On now", upcoming: "Upcoming" } as const;
 
 export default function StudentScheduleView() {
-  const [liveSchedule, setLiveSchedule] = useState<LiveSchedule | null>(null);
+  // Null: today, whichever day that is by now.
+  const [picked, setPicked] = useState<string | null>(null);
+  const today = todayKey();
+  const dateKey = picked ?? today;
+  const showDay = (key: string) => setPicked(key === today ? null : key);
+  const [shown, setShown] = useState<ShownDay | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [user] = useState(getUser());
+  // The day last asked for: a slower answer for another one is dropped.
+  const asked = useRef(dateKey);
 
-  const loadSchedule = async () => {
+  const loadSchedule = useCallback(async () => {
+    asked.current = dateKey;
     try {
       setLoading(true);
+      const answer = await fetchDay(dateKey);
+      if (asked.current !== dateKey) return;
+      setShown(answer);
       setError(null);
-      const data = await apiFetch("/schedule/live");
-      setLiveSchedule(data as LiveSchedule);
     } catch (err: unknown) {
+      if (asked.current !== dateKey) return;
       setError(err instanceof Error ? err.message : "Failed to load schedule");
     } finally {
-      setLoading(false);
+      if (asked.current === dateKey) setLoading(false);
     }
-  };
+  }, [dateKey]);
 
   useEffect(() => {
     loadSchedule();
@@ -85,11 +86,16 @@ export default function StudentScheduleView() {
     // Refresh every minute
     const interval = setInterval(loadSchedule, 60000);
     return () => clearInterval(interval);
-  }, []);
+  }, [loadSchedule]);
+
+  const isToday = dateKey === today;
+  const current = shown?.dateKey === dateKey ? shown : null;
+  const classes = current?.classes ?? [];
+  const updated = updatedLabel(current?.day);
 
   const getStatusColor = (status?: string) => {
     switch (status) {
-      case "completed":
+      case "past":
         return "bg-slate-100 border-slate-300 text-slate-600";
       case "ongoing":
         return "bg-emerald-100 border-emerald-500 text-emerald-700";
@@ -100,7 +106,7 @@ export default function StudentScheduleView() {
     }
   };
 
-  const ClassCard = ({ schedule, size = "normal" }: { schedule: Schedule; size?: "normal" | "large" }) => {
+  const ClassCard = ({ schedule, size = "normal" }: { schedule: DayClass; size?: "normal" | "large" }) => {
     const isLarge = size === "large";
     
     return (
@@ -125,13 +131,18 @@ export default function StudentScheduleView() {
                 schedule.status === "upcoming" ? "text-blue-700" :
                 "text-slate-600"
               }`}>
-                {schedule.status || "Scheduled"}
+                {schedule.status ? STATUS_LABEL[schedule.status] : "Scheduled"}
               </span>
+              {isTest(schedule) && (
+                <span className="rounded-md bg-rose-600 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-white">
+                  Test
+                </span>
+              )}
             </div>
             <h3 className={`font-bold ${isLarge ? "text-3xl" : "text-xl"} text-slate-900 mb-2`}>
               {schedule.subject}
             </h3>
-            {schedule.title && (
+            {schedule.title && schedule.title !== schedule.subject && (
               <p className="text-sm text-slate-600 mb-2">{schedule.title}</p>
             )}
             {schedule.notes && (
@@ -146,47 +157,35 @@ export default function StudentScheduleView() {
                   {schedule.startTimeSlot} - {schedule.endTimeSlot}
                 </span>
               </div>
-              {roomLabel(schedule) && (
+              {roomLabelOf(schedule) && (
                 <div className="flex items-center gap-1">
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
                   </svg>
-                  <span>{roomLabel(schedule)}</span>
+                  <span>{roomLabelOf(schedule)}</span>
                 </div>
               )}
             </div>
           </div>
           
-          {schedule.teacherName && (
+          {schedule.teacherName && schedule.teacherName !== "TBA" && (
             <div className="ml-4 flex-shrink-0">
               <div className="bg-white rounded-lg px-4 py-2 shadow-sm border border-slate-200">
-                <div className="text-xs text-slate-500 mb-1">Teacher</div>
+                <div className="text-xs text-slate-500 mb-1">{schedule.coTeachers?.length ? "Teachers" : "Teacher"}</div>
                 <div className="font-semibold text-slate-800">{teachersLabel(schedule)}</div>
               </div>
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-between pt-4 border-t border-current/20">
-          <div className="flex items-center gap-3 text-xs">
-            <span className="px-3 py-1 rounded-full bg-white/50 font-medium">
-              Class {schedule.classLevel}
-            </span>
-            <span className="px-3 py-1 rounded-full bg-white/50 font-medium">
-              {getBatchLabel(schedule)}
-            </span>
-          </div>
-          {schedule.scheduleType === "custom" && (
-            <span className="text-xs font-semibold uppercase tracking-wide opacity-75">
-              Special Class
-            </span>
-          )}
+        <div className="flex items-center gap-3 pt-4 border-t border-current/20 text-xs">
+          <span className="px-3 py-1 rounded-full bg-white/50 font-medium">{audienceLabel(schedule)}</span>
         </div>
       </motion.div>
     );
   };
 
-  if (loading) {
+  if (loading && !shown && !error) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 flex items-center justify-center">
         <div className="text-center">
@@ -197,7 +196,7 @@ export default function StudentScheduleView() {
     );
   }
 
-  if (error) {
+  if (error && !current) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-50 to-red-50 flex items-center justify-center p-6">
         <div className="bg-white rounded-xl shadow-lg p-8 max-w-md w-full border-2 border-red-200">
@@ -229,29 +228,49 @@ export default function StudentScheduleView() {
           <h1 className="text-4xl font-bold text-slate-900 mb-2">
             My Schedule
           </h1>
-          <div className="flex items-center gap-4 text-slate-600">
-            <span className="font-medium">{DAYS[liveSchedule?.dayOfWeek || 0]}</span>
-            <span>•</span>
-            <span>{formatDateKey(isDateKey(liveSchedule?.dateKey) ? liveSchedule.dateKey : todayKey())}</span>
-            {user && (
-              <>
-                <span>•</span>
-                <span className="font-medium">Class {user.classLevel}</span>
-                {user.batch && (
-                  <>
-                    <span>•</span>
-                    <span className="font-medium">{user.batch}</span>
-                  </>
-                )}
-              </>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-slate-600">
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => showDay(addDays(dateKey, -1))}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 hover:bg-slate-50"
+                aria-label="Previous day"
+              >
+                ‹
+              </button>
+              <span className="min-w-[200px] text-center font-medium">
+                {formatDateKey(dateKey, "en-IN", { weekday: "long", day: "numeric", month: "long" })}
+              </span>
+              <button
+                onClick={() => showDay(addDays(dateKey, 1))}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 hover:bg-slate-50"
+                aria-label="Next day"
+              >
+                ›
+              </button>
+            </div>
+            {!isToday && (
+              <button onClick={() => showDay(today)} className="text-sm font-medium text-blue-700 underline">
+                Today
+              </button>
+            )}
+            {user?.classLevel && (
+              <span className="font-medium">
+                Class {String(user.classLevel).replace(/^Class\s*/i, "")}
+                {user.batch ? ` · ${user.batch}` : ""}
+              </span>
+            )}
+            {updated && (
+              <span className="rounded-full bg-amber-100 px-3 py-1 text-sm font-medium text-amber-800">{updated}</span>
             )}
           </div>
         </motion.div>
 
+        {!current && <p className="py-16 text-center text-slate-600">Loading…</p>}
+
         {/* Current & Next Class */}
-        {(liveSchedule?.currentClass || liveSchedule?.nextClass) && (
+        {(current?.currentClass || current?.nextClass) && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-            {liveSchedule?.currentClass && (
+            {current?.currentClass && (
               <div>
                 <h2 className="text-2xl font-bold text-slate-900 mb-4 flex items-center gap-2">
                   <span className="relative flex h-3 w-3">
@@ -260,36 +279,36 @@ export default function StudentScheduleView() {
                   </span>
                   Current Class
                 </h2>
-                <ClassCard schedule={liveSchedule.currentClass} size="large" />
+                <ClassCard schedule={current.currentClass} size="large" />
               </div>
             )}
             
-            {liveSchedule?.nextClass && (
+            {current?.nextClass && (
               <div>
                 <h2 className="text-2xl font-bold text-slate-900 mb-4">
                   Next Class
                 </h2>
-                <ClassCard schedule={liveSchedule.nextClass} size="large" />
+                <ClassCard schedule={current.nextClass} size="large" />
               </div>
             )}
           </div>
         )}
 
-        {/* Today's Full Schedule */}
-        {liveSchedule?.todaySchedule && liveSchedule.todaySchedule.length > 0 && (
+        {/* The whole day */}
+        {classes.length > 0 && (
           <div>
             <h2 className="text-2xl font-bold text-slate-900 mb-4">
-              Today&apos;s Schedule
+              {isToday ? "Today\u2019s Schedule" : "Schedule"}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {liveSchedule.todaySchedule.map((schedule) => (
+              {classes.map((schedule) => (
                 <ClassCard key={schedule._id} schedule={schedule} />
               ))}
             </div>
           </div>
         )}
 
-        {!liveSchedule?.todaySchedule?.length && !liveSchedule?.currentClass && (
+        {current && classes.length === 0 && (
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -299,10 +318,10 @@ export default function StudentScheduleView() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
             </svg>
             <h3 className="text-2xl font-bold text-slate-900 mb-2">
-              No Classes Today
+              {isToday ? "No Classes Today" : "No Classes on This Day"}
             </h3>
             <p className="text-slate-600">
-              Enjoy your day off! Check back tomorrow for your schedule.
+              {isToday ? "Enjoy your day off!" : "Nothing is scheduled for you."} Use the arrows above to see another day.
             </p>
           </motion.div>
         )}
