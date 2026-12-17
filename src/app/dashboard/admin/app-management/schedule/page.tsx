@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { apiFetch } from "@/lib/api";
 import dynamic from "next/dynamic";
@@ -12,10 +12,13 @@ import ManageRoomsConfig from "@/components/admin/app-management/ManageRoomsConf
 import RoomOccupancyView from "@/components/admin/app-management/RoomOccupancyView";
 import ScheduleImportFlow from "@/components/admin/app-management/ScheduleImportFlow";
 import { toast } from "sonner";
-import { useClassLevels, useClassValues } from "@/lib/tenant/context";
+import { useClassLevels, useClassValues, useTenant } from "@/lib/tenant/context";
 import { bookableRooms, roomName, useScheduleRooms } from "@/lib/schedule/rooms";
 import { useBrand } from "@/lib/useBrand";
 import { addDays, dateKeyOf, formatDateKey, todayKey, weekdayOf } from "@/lib/istDate";
+import { schedulePayload } from "@/lib/schedule/schedulePayload";
+import { readTimeSlots, timeSlotsPath, type TimeSlot, type TimeSlotView } from "@/lib/schedule/timeSlots";
+import { canEditTimetable } from "@/lib/schedule/timetableAccess";
 
 // Dynamically import AdminBatchManagement to avoid SSR issues
 const AdminBatchManagement = dynamic(
@@ -72,14 +75,6 @@ interface Student {
   source?: "firebase" | "mongodb";
 }
 
-interface TimeSlot {
-  start: string;
-  end: string;
-  label: string;
-}
-
-type TimeSlotView = "morning" | "morning2" | "evening" | "all";
-
 const DAYS = [
   "Sunday",
   "Monday",
@@ -100,30 +95,8 @@ interface LeaveRecord {
 
 const FALLBACK_CLASS_LEVELS = ["7", "8", "9", "10", "11", "12"];
 
-const DEFAULT_MORNING_TIME_SLOTS: TimeSlot[] = [
-  { start: "10:30", end: "11:30", label: "10:30 AM - 11:30 AM" },
-  { start: "11:30", end: "12:30", label: "11:30 AM - 12:30 PM" },
-  { start: "12:30", end: "13:30", label: "12:30 PM - 1:30 PM" },
-  { start: "13:30", end: "14:30", label: "1:30 PM - 2:30 PM" },
-  { start: "14:30", end: "15:30", label: "2:30 PM - 3:30 PM" },
-];
-
-const DEFAULT_MORNING2_TIME_SLOTS: TimeSlot[] = [
-  { start: "09:00", end: "10:00", label: "9:00 AM - 10:00 AM" },
-  { start: "10:00", end: "11:00", label: "10:00 AM - 11:00 AM" },
-  { start: "11:00", end: "12:00", label: "11:00 AM - 12:00 PM" },
-  { start: "12:00", end: "13:00", label: "12:00 PM - 1:00 PM" },
-];
-
-const DEFAULT_EVENING_TIME_SLOTS: TimeSlot[] = [
-  { start: "15:30", end: "16:30", label: "3:30 PM - 4:30 PM" },
-  { start: "16:30", end: "17:30", label: "4:30 PM - 5:30 PM" },
-  { start: "17:30", end: "18:30", label: "5:30 PM - 6:30 PM" },
-  { start: "18:30", end: "19:30", label: "6:30 PM - 7:30 PM" },
-  { start: "19:30", end: "20:30", label: "7:30 PM - 8:30 PM" },
-  { start: "20:30", end: "21:30", label: "8:30 PM - 9:30 PM" },
-  { start: "21:30", end: "22:30", label: "9:30 PM - 10:30 PM" },
-];
+// Time slots: from GET /schedule/timeslots (lib/schedule/timeSlots.ts), the
+// institute's saved slots or the backend's defaults. No copy is kept here.
 
 function parseHHMMToMinutes(hhmm: string): number {
   const [h, m] = hhmm.split(":").map((v) => Number(v));
@@ -190,36 +163,7 @@ function mergeTimeSlotCollections(
   );
 }
 
-function generateTimeSlots(options: {
-  start: string;
-  end: string;
-  stepMinutes: number;
-  durationMinutes: number;
-}): TimeSlot[] {
-  const startMin = parseHHMMToMinutes(options.start);
-  const endMin = parseHHMMToMinutes(options.end);
-
-  // If end <= start, treat end as end-of-day boundary
-  const endBoundary = endMin > startMin ? endMin : 24 * 60;
-
-  const slots: TimeSlot[] = [];
-  for (let t = startMin; t + options.durationMinutes <= endBoundary; t += options.stepMinutes) {
-    const start = minutesToHHMM(t);
-    const end = minutesToHHMM(t + options.durationMinutes);
-    slots.push({
-      start,
-      end,
-      label: `${to12HourLabel(start)} - ${to12HourLabel(end)}`,
-    });
-  }
-  return slots;
-}
-
 function getScheduleBatches(schedule: Partial<Schedule>): string[] {
-  if (schedule.classLevel?.trim() === "7") {
-    return [];
-  }
-
   const multiple = Array.isArray(schedule.batches)
     ? schedule.batches.map((batch) => batch?.trim()).filter(Boolean) as string[]
     : [];
@@ -251,6 +195,11 @@ export default function ScheduleManagement() {
   const [roomsVersion, setRoomsVersion] = useState(0);
   const defaultRoomNumber = scheduleRooms.find((room) => room.active)?.number ?? 1;
   const CLASS_LEVEL_DEFS = useClassLevels([]);
+  // Add, edit, delete, Clear Day, Upload and the slot/room settings need the
+  // API's own two permissions (lib/schedule/timetableAccess.ts). Anyone else
+  // who reaches this page sees the timetable only.
+  const tenant = useTenant();
+  const canEditClasses = canEditTimetable(tenant.context?.permissions);
 
   // ── The institute printed on exported spreadsheets ───────────────────────
   // An exported duty chart or timetable leaves the building — it is printed and
@@ -415,35 +364,6 @@ export default function ScheduleManagement() {
         source: 'mongodb'
       })));
 
-      if (timeSlotView === 'morning') {
-        setTimeSlots(DEFAULT_MORNING_TIME_SLOTS);
-      } else if (timeSlotView === 'morning2') {
-        setTimeSlots(DEFAULT_MORNING2_TIME_SLOTS);
-      } else if (timeSlotView === 'all') {
-        setTimeSlots(
-          generateTimeSlots({
-            start: '00:00',
-            end: '24:00',
-            stepMinutes: 30,
-            durationMinutes: 60,
-          })
-        );
-      } else {
-        try {
-          const serverSlots = await apiFetch('/schedule/timeslots');
-          if (
-            Array.isArray(serverSlots) &&
-            serverSlots.every((s) => typeof s?.start === 'string' && typeof s?.end === 'string')
-          ) {
-            setTimeSlots(serverSlots as TimeSlot[]);
-          } else {
-            setTimeSlots(DEFAULT_EVENING_TIME_SLOTS);
-          }
-        } catch {
-          setTimeSlots(DEFAULT_EVENING_TIME_SLOTS);
-        }
-      }
-
       const defaultBatch = normalizedBatches.find((batch) => batch.classLevels.includes(filterClass))?.name || "";
       setFilterBatch(defaultBatch);
     } catch (error) {
@@ -458,39 +378,25 @@ export default function ScheduleManagement() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Initial load only
 
-  useEffect(() => {
-    const applyTimeSlotView = async () => {
-      try {
-        let url = '/schedule/timeslots';
-        if (timeSlotView === 'morning') url = '/schedule/timeslots?view=morning';
-        else if (timeSlotView === 'morning2') url = '/schedule/timeslots?view=morning2';
-        else if (timeSlotView === 'all') url = '/schedule/timeslots?view=all';
-        
-        const serverSlots = await apiFetch(url);
-        if (Array.isArray(serverSlots) && serverSlots.every((s) => typeof s?.start === 'string' && typeof s?.end === 'string')) {
-          setTimeSlots(serverSlots as TimeSlot[]);
-        } else {
-          const fallbackSlots =
-            timeSlotView === 'morning'
-              ? DEFAULT_MORNING_TIME_SLOTS
-              : timeSlotView === 'morning2'
-                ? DEFAULT_MORNING2_TIME_SLOTS
-                : DEFAULT_EVENING_TIME_SLOTS;
-          setTimeSlots(fallbackSlots);
-        }
-      } catch {
-        const fallbackSlots =
-          timeSlotView === 'morning'
-            ? DEFAULT_MORNING_TIME_SLOTS
-            : timeSlotView === 'morning2'
-              ? DEFAULT_MORNING2_TIME_SLOTS
-              : DEFAULT_EVENING_TIME_SLOTS;
-        setTimeSlots(fallbackSlots);
-      }
-    };
+  // The selected view's slots, from the API. An answer for a view that is no
+  // longer selected (a quick switch) is ignored. On failure the slots shown
+  // stay as they were.
+  const slotRequest = useRef(0);
+  const loadTimeSlots = useCallback(async (view: TimeSlotView) => {
+    const request = ++slotRequest.current;
+    try {
+      const slots = readTimeSlots(await apiFetch(timeSlotsPath(view)));
+      if (request !== slotRequest.current) return;
+      if (slots) setTimeSlots(slots);
+      else toast.error("Could not read the time slots.");
+    } catch {
+      if (request === slotRequest.current) toast.error("Could not load the time slots.");
+    }
+  }, []);
 
-    applyTimeSlotView();
-  }, [timeSlotView]);
+  useEffect(() => {
+    loadTimeSlots(timeSlotView);
+  }, [timeSlotView, loadTimeSlots]);
 
   useEffect(() => {
     if (!isModalOpen) return;
@@ -671,18 +577,14 @@ export default function ScheduleManagement() {
       return;
     }
 
-    const payload = {
-      ...formData,
-      batch: normalizedBatches[0] || "",
+    // `students`, not the form's `selectedStudents` (lib/schedule/schedulePayload.ts).
+    const payload = schedulePayload(formData, {
       batches: normalizedBatches,
-      // A dated class names its IST day explicitly.
-      ...(formData.scheduleType === "custom" && formData.date ? { dateKey: formData.date } : {}),
-    };
-
-    if (formData.scheduleType === "regular" && !allowCustomRegularTime) {
-      const slot = visibleTimeSlots.find((t) => t.start === formData.startTimeSlot);
-      if (slot) payload.endTimeSlot = slot.end;
-    }
+      endTimeSlot:
+        formData.scheduleType === "regular" && !allowCustomRegularTime
+          ? visibleTimeSlots.find((t) => t.start === formData.startTimeSlot)?.end
+          : undefined,
+    });
 
     setSubmitting(true);
     try {
@@ -884,6 +786,7 @@ export default function ScheduleManagement() {
   };
 
   const openCellModal = (dayOfWeek: number, timeSlot: string, customDate?: string, classLevel?: string, batch?: string) => {
+    if (!canEditClasses) return;
     // Determine existing schedule based on mode
     let existingSchedule: Schedule | undefined = undefined;
     if (activeTab === 'regular') {
@@ -1654,13 +1557,15 @@ export default function ScheduleManagement() {
                 <option value="all">All Slots</option>
               </select>
             </div>
-            <AdminTimeSlotsConfig onTimeSlotsUpdated={() => loadInitialData()} />
-            <ManageRoomsConfig
-              onRoomsUpdated={() => {
-                reloadRooms();
-                setRoomsVersion((v) => v + 1);
-              }}
-            />
+            {canEditClasses && <AdminTimeSlotsConfig onTimeSlotsUpdated={() => loadTimeSlots(timeSlotView)} />}
+            {canEditClasses && (
+              <ManageRoomsConfig
+                onRoomsUpdated={() => {
+                  reloadRooms();
+                  setRoomsVersion((v) => v + 1);
+                }}
+              />
+            )}
           </div>
         </div>
       )}
@@ -1716,36 +1621,38 @@ export default function ScheduleManagement() {
                 </svg>
                 Export Excel
               </button>
-              <button
-                onClick={() => {
-                  resetForm();
-                  setFormData((prev) => ({
-                    ...prev,
-                    scheduleType: "regular",
-                    classLevel: filterClass,
-                    batch: filterBatch,
-                    batches: filterBatch ? [filterBatch] : [],
-                  }));
-                  setIsModalOpen(true);
-                }}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-lg shadow-emerald-500/30 hover:shadow-xl transition-all duration-200 hover:scale-105"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="w-4 h-4"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={2}
-                  stroke="currentColor"
+              {canEditClasses && (
+                <button
+                  onClick={() => {
+                    resetForm();
+                    setFormData((prev) => ({
+                      ...prev,
+                      scheduleType: "regular",
+                      classLevel: filterClass,
+                      batch: filterBatch,
+                      batches: filterBatch ? [filterBatch] : [],
+                    }));
+                    setIsModalOpen(true);
+                  }}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-lg shadow-emerald-500/30 hover:shadow-xl transition-all duration-200 hover:scale-105"
                 >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M12 4.5v15m7.5-7.5h-15"
-                  />
-                </svg>
-                Add Class
-              </button>
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    className="w-4 h-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    strokeWidth={2}
+                    stroke="currentColor"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M12 4.5v15m7.5-7.5h-15"
+                    />
+                  </svg>
+                  Add Class
+                </button>
+              )}
             </div>
           </div>
 
@@ -1785,7 +1692,7 @@ export default function ScheduleManagement() {
                               onClick={() =>
                                 openCellModal(dayIndex, slot.start)
                               }
-                              className="px-2 py-2 border-r border-b border-slate-200 cursor-pointer hover:bg-emerald-100/50 transition-all duration-200 group"
+                              className={`px-2 py-2 border-r border-b border-slate-200 ${canEditClasses ? "cursor-pointer" : "cursor-default"} hover:bg-emerald-100/50 transition-all duration-200 group`}
                             >
                               {cell ? (
                                 <div className="bg-gradient-to-br from-emerald-50 to-teal-50 border-2 border-emerald-300 rounded-lg p-3 min-h-[80px] hover:shadow-lg transition-shadow duration-200 hover:scale-105 transform">
@@ -1805,7 +1712,7 @@ export default function ScheduleManagement() {
                                   </p>
                                 </div>
                               ) : (
-                                <div className="h-full min-h-[80px] w-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                                <div className={`h-full min-h-[80px] w-full flex items-center justify-center opacity-0 ${canEditClasses ? "group-hover:opacity-100" : ""} transition-opacity duration-200`}>
                                   <div className="text-center">
                                     <span className="text-3xl font-light text-emerald-400">+</span>
                                     <p className="text-[10px] text-slate-400 mt-1">Add Class</p>
@@ -1873,46 +1780,50 @@ export default function ScheduleManagement() {
                 </svg>
                 Export Excel
               </button>
-              {/* Destructive, so it is styled as such and sits apart from the
-                  additive actions. Silent by design — see handleClearDay. */}
-              <button
-                onClick={handleClearDay}
-                disabled={clearingDay}
-                className="bg-white hover:bg-red-50 text-red-600 border border-red-200 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                title="Remove every class on this date. No notifications are sent."
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                </svg>
-                {clearingDay ? "Clearing…" : "Clear Day"}
-              </button>
-              <button
-                onClick={() => setIsImportOpen(true)}
-                className="bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200"
-                title="Extract a schedule from an uploaded photo"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M7.5 7.5L12 3m0 0l4.5 4.5M12 3v13.5" />
-                </svg>
-                Upload Schedule
-              </button>
-              <button
-                onClick={() => {
-                  resetForm();
-                  setFormData(prev => ({
-                    ...prev,
-                    scheduleType: 'custom',
-                    date: customDateKey
-                  }));
-                  setIsModalOpen(true);
-                }}
-                className="bg-amber-600 hover:bg-amber-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-lg shadow-amber-500/30 hover:shadow-xl transition-all duration-200 hover:scale-105 w-full sm:w-auto justify-center"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                </svg>
-                Add Schedule
-              </button>
+              {canEditClasses && (
+                <>
+                  {/* Destructive, so it is styled as such and sits apart from the
+                      additive actions. Silent by design — see handleClearDay. */}
+                  <button
+                    onClick={handleClearDay}
+                    disabled={clearingDay}
+                    className="bg-white hover:bg-red-50 text-red-600 border border-red-200 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="Remove every class on this date. No notifications are sent."
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+                    </svg>
+                    {clearingDay ? "Clearing…" : "Clear Day"}
+                  </button>
+                  <button
+                    onClick={() => setIsImportOpen(true)}
+                    className="bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200"
+                    title="Extract a schedule from an uploaded photo"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M7.5 7.5L12 3m0 0l4.5 4.5M12 3v13.5" />
+                    </svg>
+                    Upload Schedule
+                  </button>
+                  <button
+                    onClick={() => {
+                      resetForm();
+                      setFormData(prev => ({
+                        ...prev,
+                        scheduleType: 'custom',
+                        date: customDateKey
+                      }));
+                      setIsModalOpen(true);
+                    }}
+                    className="bg-amber-600 hover:bg-amber-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-lg shadow-amber-500/30 hover:shadow-xl transition-all duration-200 hover:scale-105 w-full sm:w-auto justify-center"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                    </svg>
+                    Add Schedule
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -1965,7 +1876,7 @@ export default function ScheduleManagement() {
                               const dateString = customDateKey;
                               openCellModal(0, slot.start, dateString, row.classLevel, row.batchName);
                             }}
-                            className="px-1 py-1 border-r border-slate-100 cursor-pointer hover:bg-emerald-50 transition-colors relative"
+                            className={`px-1 py-1 border-r border-slate-100 ${canEditClasses ? "cursor-pointer" : "cursor-default"} hover:bg-emerald-50 transition-colors relative`}
                           >
                             {cell ? (
                               <div className="bg-white border border-l-4 border-l-emerald-500 border-slate-200 rounded p-1.5 shadow-sm h-full min-h-[60px] hover:shadow-md transition-shadow">
@@ -1981,7 +1892,7 @@ export default function ScheduleManagement() {
                                 </div>
                               </div>
                             ) : (
-                              <div className="h-full min-h-[60px] w-full flex items-center justify-center opacity-0 group-hover:opacity-100 text-slate-300">
+                              <div className={`h-full min-h-[60px] w-full flex items-center justify-center opacity-0 ${canEditClasses ? "group-hover:opacity-100" : ""} text-slate-300`}>
                                 <span className="text-xl font-light">+</span>
                               </div>
                             )}
@@ -2113,7 +2024,7 @@ export default function ScheduleManagement() {
                               // TO keep it simple, I'll pass 'custom' as default type for new events here.
                               openCellModal(dayOfWk, slot.start, dateString, row.classLevel, row.batchName);
                             }}
-                            className="px-1 py-1 border-r border-slate-100 cursor-pointer hover:bg-emerald-50 transition-colors relative"
+                            className={`px-1 py-1 border-r border-slate-100 ${canEditClasses ? "cursor-pointer" : "cursor-default"} hover:bg-emerald-50 transition-colors relative`}
                           >
                             {cell ? (
                               <div className={`border border-l-4 ${cell.scheduleType === 'custom' ? 'border-l-amber-500 bg-amber-50' : 'border-l-emerald-500 bg-white'} border-slate-200 rounded p-1.5 shadow-sm h-full min-h-[60px] hover:shadow-md transition-shadow`}>
@@ -2130,7 +2041,7 @@ export default function ScheduleManagement() {
                                 {cell.scheduleType === 'custom' && <span className="text-[9px] text-amber-600 font-bold block mt-0.5">Custom</span>}
                               </div>
                             ) : (
-                              <div className="h-full min-h-[60px] w-full flex items-center justify-center opacity-0 group-hover:opacity-100 text-slate-300">
+                              <div className={`h-full min-h-[60px] w-full flex items-center justify-center opacity-0 ${canEditClasses ? "group-hover:opacity-100" : ""} text-slate-300`}>
                                 <span className="text-xl font-light">+</span>
                               </div>
                             )}
