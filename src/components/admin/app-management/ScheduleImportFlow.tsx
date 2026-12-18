@@ -1,13 +1,41 @@
 "use client";
+/**
+ * Importing a day: pick the Excel sheet (or a photo of it), settle what could
+ * not be read, look at what publishing changes, publish.
+ *
+ * The rows live on the server as the date's draft from the moment they are
+ * read, so another admin or another device can go on with them; this screen
+ * saves every edit to it (lib/schedule/draftSaver.ts). Mounted while it is
+ * open, on one draft at a time.
+ */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import Image from "next/image";
+import { toast } from "sonner";
 import {
   DocumentArrowUpIcon,
+  TableCellsIcon,
   XMarkIcon,
   CheckCircleIcon,
 } from "@heroicons/react/24/outline";
 import { apiFetch, API_BASE, authFetch } from "@/lib/api";
+import { DraftSaver, unsentEdits, type ServerDraft } from "@/lib/schedule/draftSaver";
+import {
+  allConfirmed,
+  dayPath,
+  draftLabel,
+  isScheduleDate,
+  publishedSentence,
+  readDayStatus,
+  refusalCode,
+  type DayPreview,
+  type DayPublished,
+  type DayStatus,
+} from "@/lib/schedule/scheduleDays";
+import { dayLabel, importFile, sheetFound, type TabChoice } from "@/lib/schedule/sheetImport";
+import DayChanges from "./DayChanges";
+import DayConfirmations from "./DayConfirmations";
+import SheetTabPicker from "./SheetTabPicker";
 import ScheduleImportReviewPanel, {
   ScheduleImportEntry,
   ScheduleImportIssue,
@@ -31,22 +59,26 @@ interface TimeSlotOption {
 }
 
 interface ScheduleImportFlowProps {
-  isOpen: boolean;
-  onClose: () => void;
-  defaultDate: string; // YYYY-MM-DD
+  /** The date to start from. */
+  dateKey: string;
+  /** Go on with that date's draft instead of reading a new file. */
+  openDraft: boolean;
+  /** Closed; `dateKey` is the date of the draft that was open, if one was. */
+  onClose: (dateKey?: string) => void;
+  onPublished: (dateKey: string) => void;
   batches: BatchOption[];
   teachers: TeacherOption[];
   visibleTimeSlots: TimeSlotOption[];
   classLevels: string[];
-  onImported: (date: string) => void;
 }
 
-type Step = "upload" | "review" | "done";
+type Step = "loading" | "upload" | "review" | "publish" | "done";
+type Draft = ServerDraft<ScheduleImportEntry>;
 
-const STORAGE_KEY = "scheduleImport_draft";
 // The background extraction job being waited on, so a refresh resumes it.
 const JOB_KEY = "scheduleImport_job";
 const JOB_POLL_MS = 2500;
+const SAVE_AFTER_MS = 600;
 
 /** What the admin is told while a background extraction job runs. */
 function stageLabel(jobState?: string, stage?: string): string {
@@ -54,107 +86,136 @@ function stageLabel(jobState?: string, stage?: string): string {
   if (jobState === "queued") return stage === "retrying" ? "Retrying…" : "Queued…";
   return "Reading schedule… this can take up to a minute";
 }
-const ACCEPTED_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
-const ACCEPTED_EXTS = [".jpg", ".jpeg", ".png", ".webp"];
 
-interface SavedCounts {
-  created: number;
-  studentsNotified: number;
-  teachersNotified: number;
-}
+const messageOf = (error: unknown, fallback: string) => (error as Error)?.message || fallback;
 
 export default function ScheduleImportFlow({
-  isOpen,
+  dateKey,
+  openDraft,
   onClose,
-  defaultDate,
+  onPublished,
   batches,
   teachers,
   visibleTimeSlots,
   classLevels,
-  onImported,
 }: ScheduleImportFlowProps) {
-  const [step, setStep] = useState<Step>("upload");
+  const [step, setStep] = useState<Step>(openDraft ? "loading" : "upload");
 
   // Upload step
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
-  const [dateHint, setDateHint] = useState(defaultDate);
+  const [selectedKind, setSelectedKind] = useState<"photo" | "excel">("photo");
+  // Set when the workbook's date does not say which tab to read.
+  const [tabChoice, setTabChoice] = useState<TabChoice | null>(null);
+  const [dateHint, setDateHint] = useState(dateKey);
+  // What there already is for the chosen date: reading a file replaces its draft.
+  const [hintDay, setHintDay] = useState<DayStatus | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [extractStage, setExtractStage] = useState<string | null>(null);
   const [extractError, setExtractError] = useState<string | null>(null);
-  const pollStopped = useRef(false);
+  const polling = useRef({ stopped: false });
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Review step
-  const [imageUrl, setImageUrl] = useState("");
-  const [scheduleDate, setScheduleDate] = useState(defaultDate);
+  // Review step. `draft` is the one that was opened; the rows and the date on
+  // screen are `entries` and `scheduleDate`, saved to it by `saver`.
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const saver = useRef<DraftSaver<ScheduleImportEntry, ScheduleImportIssue> | null>(null);
+  const [scheduleDate, setScheduleDate] = useState(dateKey);
   const [entries, setEntries] = useState<ScheduleImportEntry[]>([]);
-  // The backend already reports which transcribed cells it refused to turn into
-  // entries. Not rendering it meant a partial extraction looked identical to a
-  // complete one, which is why "only some rows came through" went unnoticed.
-  const [extractNotice, setExtractNotice] = useState<{
-    warnings: string[];
-    declaredCells: number;
-    totalFound: number;
-    rejectedCount: number;
-    // What the server says it DETECTED, as opposed to what it produced. Without
-    // this, one entry out of a 23x8 grid looked exactly like one entry out of a
-    // one-class day — which is how a reading that stopped after a single cell
-    // reached an admin described as complete.
-    summary: {
-      sections: number;
-      rowLabels: number;
-      timeColumns: number;
-      populatedCells: number;
-      offCells: number;
-      rejectedCells: number;
-      entries: number;
-      needsReview: number;
-      resolved: number;
-    } | null;
-    incomplete: boolean;
-  } | null>(null);
-  // Set when the server judged the reading too thin to trust. One-click save is
+  const [issues, setIssues] = useState<ScheduleImportIssue[]>([]);
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "failed">("saved");
+  // Somebody else changed, published or discarded this draft.
+  const [overtaken, setOvertaken] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  // Set when the server judged the reading too thin to trust. Publishing is
   // withheld until the admin explicitly confirms they have checked it.
   const [incompleteAcknowledged, setIncompleteAcknowledged] = useState(false);
-  const [issues, setIssues] = useState<ScheduleImportIssue[]>([]);
-  const [validating, setValidating] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const validateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sheet = draft?.review.sheet ?? null;
+  // The backend reports which transcribed cells it refused to turn into
+  // entries. Not rendering it meant a partial extraction looked identical to a
+  // complete one, which is why "only some rows came through" went unnoticed.
+  const found = draft?.review ?? null;
+  const warnings = found?.warnings ?? [];
+
+  // Publish step
+  const [preview, setPreview] = useState<DayPreview<ScheduleImportIssue> | null>(null);
+  // The preview's questions the admin has ticked (a past date, batches of two classes together).
+  const [confirmed, setConfirmed] = useState<string[]>([]);
+  const [busy, setBusy] = useState<"comparing" | "publishing" | "closing" | null>(null);
 
   // Done step
-  const [savedCounts, setSavedCounts] = useState<SavedCounts | null>(null);
+  const [published, setPublished] = useState<DayPublished | null>(null);
 
-  // Restore an in-progress review after an accidental close/refresh.
-  useEffect(() => {
-    if (!isOpen) return;
-    const saved = sessionStorage.getItem(STORAGE_KEY);
-    if (!saved) return;
-    try {
-      const parsed = JSON.parse(saved);
-      if (parsed?.entries?.length) {
-        setImageUrl(parsed.imageUrl || "");
-        setScheduleDate(parsed.scheduleDate || defaultDate);
-        setEntries(parsed.entries);
-        setStep("review");
-      }
-    } catch {
-      sessionStorage.removeItem(STORAGE_KEY);
+  /** Start reviewing a draft, as the server has it. */
+  const openReview = useCallback((opened: Draft, openIssues: ScheduleImportIssue[]) => {
+    const unsent = unsentEdits<ScheduleImportEntry>(opened, localStorage);
+    if (unsent === "stale") {
+      toast.warning("This draft was changed somewhere else since. Edits that were not saved here are left out.");
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
+    saver.current = new DraftSaver(opened, apiFetch, localStorage);
+    setDraft(opened);
+    setScheduleDate(opened.dateKey);
+    setEntries(unsent && unsent !== "stale" ? unsent.rows : opened.rows);
+    setIssues(openIssues);
+    setSaveState("saved");
+    setOvertaken(false);
+    setProblem(null);
+    setIncompleteAcknowledged(false);
+    setPreview(null);
+    setStep("review");
+  }, []);
 
-  // Persist the in-progress review so a refresh doesn't lose a large extraction.
+  const loadDraft = useCallback(
+    async (date: string, isCurrent: () => boolean = () => true) => {
+      setStep("loading");
+      setExtractError(null);
+      try {
+        const day = (await apiFetch(dayPath(date))) as DayStatus & {
+          draft: (Omit<Draft, "dateKey"> & { issues?: ScheduleImportIssue[] }) | null;
+        };
+        if (!isCurrent()) return;
+        if (!day.draft) {
+          setDateHint(date);
+          setExtractError(`There is no draft for ${dayLabel(date)} any more: it was published or discarded.`);
+          setStep("upload");
+          return;
+        }
+        const { updatedAt, rows, source, review, issues: open } = day.draft;
+        openReview({ dateKey: date, updatedAt, rows, source, review: review ?? {} }, open ?? []);
+      } catch (err) {
+        if (!isCurrent()) return;
+        setDateHint(date);
+        setExtractError(messageOf(err, "Could not open the draft."));
+        setStep("upload");
+      }
+    },
+    [openReview]
+  );
+
   useEffect(() => {
-    if (step !== "review") return;
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ imageUrl, scheduleDate, entries }));
-  }, [step, imageUrl, scheduleDate, entries]);
+    if (!openDraft) return;
+    let current = true;
+    loadDraft(dateKey, () => current);
+    return () => {
+      current = false;
+    };
+    // Once: the parent mounts this for one date.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  function clearDraft() {
-    sessionStorage.removeItem(STORAGE_KEY);
-  }
+  useEffect(() => {
+    if (step !== "upload" || !isScheduleDate(dateHint)) return;
+    let current = true;
+    setHintDay(null);
+    readDayStatus(dateHint, apiFetch)
+      .then((day) => current && setHintDay(day))
+      // Only a courtesy: the import itself says what is wrong.
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [step, dateHint]);
 
   useEffect(() => {
     return () => {
@@ -162,58 +223,55 @@ export default function ScheduleImportFlow({
     };
   }, [filePreviewUrl]);
 
-  // Debounced server-side conflict validation whenever the draft changes.
-  useEffect(() => {
-    if (step !== "review") return;
-    if (validateTimer.current) clearTimeout(validateTimer.current);
-    validateTimer.current = setTimeout(async () => {
-      setValidating(true);
-      try {
-        const result = (await apiFetch("/schedule/bulk/validate", {
-          method: "POST",
-          body: JSON.stringify({ date: scheduleDate, entries }),
-        })) as { issues?: ScheduleImportIssue[] } | null;
-        setIssues(result?.issues || []);
-      } catch (err) {
-        console.error("Bulk validate failed:", err);
-      } finally {
-        setValidating(false);
+  /** Save what is on screen now. False when it could not be. */
+  const saveNow = useCallback(async (): Promise<boolean> => {
+    const current = saver.current;
+    if (!current) return true;
+    const edit = { dateKey: scheduleDate, rows: entries };
+    if (current.isSaved(edit)) return true;
+    setSaveState("saving");
+    setProblem(null);
+    try {
+      const open = await current.save(edit);
+      if (open) setIssues(open);
+      setSaveState("saved");
+      return true;
+    } catch (err) {
+      const refused = refusalCode(err) === "DRAFT_CHANGED";
+      if (refused && scheduleDate !== current.dateKey) {
+        // The draft stays where it was: the other date has one of its own.
+        toast.error(`${dayLabel(scheduleDate)} already has a draft. Publish or discard that one first.`);
+        setScheduleDate(current.dateKey);
+        setSaveState("saved");
+        return false;
       }
-    }, 600);
-    return () => {
-      if (validateTimer.current) clearTimeout(validateTimer.current);
-    };
-  }, [step, scheduleDate, entries]);
+      setOvertaken(refused);
+      setSaveState("failed");
+      setProblem(messageOf(err, "Could not save the draft."));
+      return false;
+    }
+  }, [entries, scheduleDate]);
 
-  const resetAll = useCallback(() => {
-    setStep("upload");
-    setSelectedFile(null);
-    if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
-    setFilePreviewUrl(null);
-    setExtractError(null);
-    setExtractNotice(null);
-    setImageUrl("");
-    setEntries([]);
-    setIssues([]);
-    setSaveError(null);
-    setSavedCounts(null);
-  }, [filePreviewUrl]);
+  // Every edit is kept in the browser at once and saved shortly after.
+  useEffect(() => {
+    const edit = { dateKey: scheduleDate, rows: entries };
+    if (step !== "review" || overtaken || !saver.current || saver.current.isSaved(edit)) return;
+    saver.current.keep(edit);
+    const timer = setTimeout(saveNow, SAVE_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [step, overtaken, entries, scheduleDate, saveNow]);
 
   const handleFileSelect = useCallback((file: File) => {
-    const name = (file.name || "").toLowerCase();
-    const extOk = ACCEPTED_EXTS.some((ext) => name.endsWith(ext));
-    const mimeOk = ACCEPTED_TYPES.includes(file.type);
-    if (!mimeOk && !extOk) {
-      setExtractError("Unsupported file. Please upload a JPG, PNG, or WEBP photo of the schedule.");
-      return;
-    }
-    if (file.size > 20 * 1024 * 1024) {
-      setExtractError("Image too large. Maximum size is 20MB.");
+    const picked = importFile(file);
+    if (picked.kind === undefined) {
+      setExtractError(picked.error);
       return;
     }
     setExtractError(null);
+    setTabChoice(null);
     setSelectedFile(file);
-    setFilePreviewUrl(URL.createObjectURL(file));
+    setSelectedKind(picked.kind);
+    setFilePreviewUrl(picked.kind === "photo" ? URL.createObjectURL(file) : null);
   }, []);
 
   const handleDrag = useCallback((e: React.DragEvent) => {
@@ -233,39 +291,47 @@ export default function ScheduleImportFlow({
     [handleFileSelect]
   );
 
+  /** What was read from a photo becomes the draft of the date on it. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  function applyExtraction(data: any) {
-    setImageUrl(data.imageUrl);
-    setScheduleDate(data.scheduleDate);
-    setEntries(data.entries || []);
-    setExtractNotice({
-      warnings: Array.isArray(data.warnings) ? data.warnings : [],
-      declaredCells: data?.meta?.declaredCells ?? 0,
-      totalFound: data?.meta?.totalFound ?? (data.entries || []).length,
-      rejectedCount: data?.meta?.rejectedCount ?? 0,
-      summary: data?.summary ?? null,
-      incomplete: Boolean(data?.incomplete),
-    });
-    setIncompleteAcknowledged(false);
-    setStep("review");
+  async function applyExtraction(data: any) {
+    const { dateKey: date, ...body }: Omit<Draft, "updatedAt"> = {
+      dateKey: data.scheduleDate,
+      rows: data.entries || [],
+      source: { type: "photo", fileName: selectedFile?.name },
+      review: {
+        imageUrl: data.imageUrl,
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+        summary: data.summary ?? null,
+        rejectedCount: data.meta?.rejectedCount ?? 0,
+        incomplete: Boolean(data.incomplete),
+      },
+    };
+    const saved = (await apiFetch(dayPath(date, "/draft"), {
+      method: "PUT",
+      body: JSON.stringify({ ...body, replace: true }),
+    })) as { updatedAt: string; issues?: ScheduleImportIssue[] };
+    openReview({ dateKey: date, ...body, updatedAt: saved.updatedAt }, saved.issues ?? []);
   }
 
   // Wait for a background extraction job. The job runs on the server whether
   // or not this page stays open; its id is kept so a refresh picks it up.
   async function pollJob(jobId: string) {
-    pollStopped.current = false;
+    const run = { stopped: false };
+    polling.current = run;
     for (;;) {
-      if (pollStopped.current) return;
+      if (run.stopped) return;
       const res = await authFetch(`${API_BASE}/schedule/extract-jobs/${encodeURIComponent(jobId)}`);
       const job = await res.json().catch(() => null);
+      if (run.stopped) return;
       if (res.status === 404) {
         sessionStorage.removeItem(JOB_KEY);
         throw new Error("This extraction is no longer available. Please upload the photo again.");
       }
       if (!res.ok) throw new Error(job?.error || "Couldn't check the extraction.");
       if (job.jobState === "completed") {
+        await applyExtraction(job.result || {});
+        // Only now: until the rows are saved, the job is the only place they are.
         sessionStorage.removeItem(JOB_KEY);
-        applyExtraction(job.result || {});
         return;
       }
       if (job.jobState === "failed" || job.jobState === "cancelled") {
@@ -279,22 +345,22 @@ export default function ScheduleImportFlow({
 
   // Resume a job that was running when the page was refreshed or closed.
   useEffect(() => {
-    if (!isOpen || extracting) return;
-    const jobId = sessionStorage.getItem(JOB_KEY);
-    if (!jobId || sessionStorage.getItem(STORAGE_KEY)) return;
-    setExtracting(true);
-    setExtractStage("Picking up your extraction…");
-    pollJob(jobId)
-      .catch((err) => setExtractError(err instanceof Error ? err.message : "Extraction failed."))
-      .finally(() => {
-        setExtracting(false);
-        setExtractStage(null);
-      });
+    const jobId = openDraft ? null : sessionStorage.getItem(JOB_KEY);
+    if (jobId) {
+      setExtracting(true);
+      setExtractStage("Picking up your extraction…");
+      pollJob(jobId)
+        .catch((err) => setExtractError(messageOf(err, "Extraction failed.")))
+        .finally(() => {
+          setExtracting(false);
+          setExtractStage(null);
+        });
+    }
     return () => {
-      pollStopped.current = true;
+      polling.current.stopped = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
+  }, []);
 
   async function handleExtract() {
     if (!selectedFile) return;
@@ -324,52 +390,192 @@ export default function ScheduleImportFlow({
         setExtractStage(stageLabel(data.jobState, data.stage));
         await pollJob(data.jobId);
       } else {
-        applyExtraction(data);
+        await applyExtraction(data);
       }
     } catch (err) {
-      setExtractError(err instanceof Error ? err.message : "Extraction failed.");
+      setExtractError(messageOf(err, "Extraction failed."));
     } finally {
       setExtracting(false);
       setExtractStage(null);
     }
   }
 
-  async function handleConfirmSave() {
-    setSaving(true);
-    setSaveError(null);
+  // The sheet's own text needs no AI, so this is answered at once, with the
+  // rows already saved as the date's draft. `tab` is the admin's pick when the
+  // date did not settle it.
+  async function handleReadSheet(tab?: string) {
+    if (!selectedFile) return;
+    setExtracting(true);
+    setExtractStage("Reading the sheet…");
+    setExtractError(null);
     try {
-      const result = (await apiFetch("/schedule/bulk", {
-        method: "POST",
-        body: JSON.stringify({ date: scheduleDate, entries }),
-      })) as { counts: SavedCounts };
-      setSavedCounts(result.counts);
-      clearDraft();
-      setStep("done");
+      const form = new FormData();
+      form.append("file", selectedFile);
+      form.append("date", dateHint);
+      if (tab) form.append("tab", tab);
+
+      const res = await authFetch(`${API_BASE}/schedule/import-excel`, { method: "POST", body: form });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error(data?.error || "Couldn't read this workbook.");
+      if (data.status === "choose-tab") {
+        setTabChoice({ reason: data.reason, tabs: data.tabs || [] });
+        return;
+      }
+      setTabChoice(null);
+      openReview(
+        {
+          dateKey: data.scheduleDate,
+          updatedAt: data.draft.updatedAt,
+          rows: data.entries || [],
+          source: data.draft.source,
+          review: {
+            sheet: {
+              fileName: selectedFile.name,
+              tab: data.tab,
+              view: data.sheet,
+              defaultSubjects: data.defaultSubjects || {},
+            },
+            warnings: Array.isArray(data.warnings) ? data.warnings : [],
+            summary: data.summary ?? null,
+          },
+        },
+        data.issues || []
+      );
     } catch (err) {
-      const apiErr = err as Error & { data?: { issues?: ScheduleImportIssue[] } };
-      if (apiErr?.data?.issues) setIssues(apiErr.data.issues);
-      setSaveError(err instanceof Error ? err.message : "Failed to save schedule.");
+      setExtractError(messageOf(err, "Couldn't read this workbook."));
     } finally {
-      setSaving(false);
+      setExtracting(false);
+      setExtractStage(null);
     }
   }
 
-  function handleClose() {
-    if (extracting || saving) return;
-    onClose();
+  /** Throw away the chosen date's draft, from the upload step. */
+  async function discardHintDraft() {
+    if (!hintDay?.draft) return;
+    const { dateKey: date, draft: waiting } = hintDay;
+    if (!confirm(`Discard the draft for ${dayLabel(date)}? What was fixed on it is lost.`)) return;
+    try {
+      await apiFetch(dayPath(date, `/draft?updatedAt=${encodeURIComponent(waiting.updatedAt)}`), { method: "DELETE" });
+      setHintDay(hintDay.status === "published" ? { ...hintDay, draft: null } : null);
+      toast.success("Draft discarded.");
+    } catch (err) {
+      toast.error(messageOf(err, "Could not discard the draft."));
+    }
+  }
+
+  /** Read another file. The draft stays, until the next file replaces it. */
+  async function startOver() {
+    if (!overtaken && !(await saveNow())) return;
+    setDateHint(saver.current?.dateKey ?? scheduleDate);
+    saver.current = null;
+    setDraft(null);
+    setSelectedFile(null);
+    setFilePreviewUrl(null);
+    setTabChoice(null);
+    setExtractError(null);
+    setStep("upload");
+  }
+
+  /** Compare the draft, as the server has it now, with what is published. */
+  async function comparePublished(note: string | null = null) {
+    setBusy("comparing");
+    setProblem(null);
+    try {
+      if (!(await saveNow())) return;
+      const compared = (await apiFetch(dayPath(scheduleDate, "/preview"), {
+        method: "POST",
+        body: "{}",
+      })) as DayPreview<ScheduleImportIssue>;
+      // Saved by somebody else between our save and this: not what is on screen.
+      if (compared.draftUpdatedAt !== saver.current?.updatedAt) {
+        setOvertaken(true);
+        setStep("review");
+        return;
+      }
+      setIssues(compared.issues);
+      if (!compared.valid) {
+        setProblem("Some classes still have to be fixed.");
+        setStep("review");
+        return;
+      }
+      setPreview(compared);
+      setConfirmed([]);
+      setProblem(note);
+      setStep("publish");
+    } catch (err) {
+      // No draft there any more: somebody published or discarded it.
+      if ((err as { status?: number }).status === 404) setOvertaken(true);
+      setProblem(messageOf(err, "Could not compare this draft with what is published."));
+      setStep("review");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handlePublish() {
+    if (!preview) return;
+    setBusy("publishing");
+    setProblem(null);
+    try {
+      const result = (await apiFetch(dayPath(scheduleDate, "/publish"), {
+        method: "POST",
+        body: JSON.stringify({
+          draftUpdatedAt: preview.draftUpdatedAt,
+          fromVersion: preview.publishedVersion,
+          confirmed,
+        }),
+      })) as DayPublished;
+      saver.current?.forget();
+      saver.current = null;
+      setPublished(result);
+      setStep("done");
+    } catch (err) {
+      const code = refusalCode(err);
+      if (code === "DAY_CHANGED") {
+        await comparePublished("Someone else changed this date in the meantime. This is what publishing does now.");
+        return;
+      }
+      if (code === "CONFIRMATION_NEEDED") {
+        await comparePublished("Something below still needs confirming.");
+        return;
+      }
+      if (code === "DRAFT_HAS_ERRORS") {
+        setIssues((err as { data: { issues?: ScheduleImportIssue[] } }).data.issues ?? []);
+      }
+      if (code === "DRAFT_CHANGED") setOvertaken(true);
+      if (code) setStep("review");
+      setProblem(messageOf(err, "Failed to publish the schedule."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleClose() {
+    if (extracting || busy) return;
+    if (step === "done") return onPublished(scheduleDate);
+    if (!saver.current) return onClose();
+    if (!overtaken) {
+      setBusy("closing");
+      if (!(await saveNow())) {
+        toast.warning("The last edits could not be saved. They are kept on this device until you open the draft again.");
+      }
+    }
+    onClose(saver.current.dateKey);
   }
 
   const hasBlockingIssue = issues.some((i) => i.severity === "error");
-  // A reading the server judged incomplete cannot be committed in one click.
-  // Saving a timetable that was never fully read writes a day of classes that
-  // silently never existed, and nothing downstream can tell that apart from a
-  // genuinely quiet day — so the admin confirms first.
-  const saveBlockedByIncomplete = Boolean(extractNotice?.incomplete) && !incompleteAcknowledged;
+  // A reading the server judged incomplete cannot be published in one click.
+  // Publishing a timetable that was never fully read writes a day of classes
+  // that silently never existed, and nothing downstream can tell that apart
+  // from a genuinely quiet day — so the admin confirms first.
+  const blockedByIncomplete = Boolean(found?.incomplete) && !incompleteAcknowledged;
   const unresolvedCount = entries.filter(
-    (e) => e.needsReview || issues.some((i) => i.tempId === e.tempId)
+    (e) => e.needsReview || issues.some((i) => i.tempId === e.tempId && i.severity !== "info")
   ).length;
-
-  if (!isOpen) return null;
+  // Rows that hold publishing back, as opposed to rows worth a second look.
+  const blockedCount = entries.filter((e) =>
+    issues.some((i) => i.tempId === e.tempId && i.severity === "error")
+  ).length;
 
   return (
     <AnimatePresence>
@@ -396,14 +602,21 @@ export default function ScheduleImportFlow({
         >
           <div className="px-4 sm:px-5 py-2.5 border-b border-slate-200 flex items-center justify-between shrink-0">
             <h3 className="text-[15px] font-bold text-slate-800">
-              {step === "review" ? "Review Extracted Schedule" : "Upload Schedule"}
-              {step === "review" && scheduleDate && (
-                <span className="ml-2 text-[13px] font-normal text-slate-500">{scheduleDate}</span>
+              {step === "review"
+                ? sheet
+                  ? "Review Schedule"
+                  : "Review Extracted Schedule"
+                : step === "publish"
+                  ? "Publish Schedule"
+                  : "Upload Schedule"}
+              {step !== "upload" && (
+                <span className="ml-2 text-[13px] font-normal text-slate-500">{dayLabel(scheduleDate)}</span>
               )}
             </h3>
             <button
               onClick={handleClose}
-              disabled={extracting || saving}
+              disabled={extracting || busy !== null}
+              aria-label="Close"
               className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 disabled:opacity-40"
             >
               <XMarkIcon className="w-5 h-5" />
@@ -411,6 +624,10 @@ export default function ScheduleImportFlow({
           </div>
 
           <div className="flex-1 overflow-hidden flex flex-col">
+            {step === "loading" && (
+              <p className="flex flex-1 items-center justify-center text-sm text-slate-500">Opening the draft…</p>
+            )}
+
             {step === "upload" && (
               <div className="flex-1 overflow-auto p-4 sm:p-6 space-y-4">
                 <div>
@@ -420,21 +637,65 @@ export default function ScheduleImportFlow({
                   <input
                     type="date"
                     value={dateHint}
-                    onChange={(e) => setDateHint(e.target.value)}
+                    disabled={extracting}
+                    onChange={(e) => {
+                      setDateHint(e.target.value);
+                      setTabChoice(null);
+                    }}
                     className="px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
                   />
-                  <p className="text-xs text-slate-400 mt-1">
-                    Used as a hint — the date printed on the photo is read automatically and preferred when it&apos;s confidently detected.
+                  <p className="text-xs text-slate-500 mt-1">
+                    {selectedFile && selectedKind === "excel"
+                      ? "The workbook's tab with this date is read."
+                      : "Excel: the tab with this date is read. Photo: a hint — the date printed on it is preferred when it's confidently detected."}
                   </p>
                 </div>
+
+                {hintDay?.draft && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[13px] text-amber-900">
+                    <p className="min-w-0 flex-1 basis-60">
+                      <strong className="font-semibold">This date has a draft</strong> {draftLabel(hintDay.draft)} Reading a
+                      new file replaces it.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => loadDraft(hintDay.dateKey)}
+                      disabled={extracting}
+                      className="rounded-lg bg-amber-800 px-3 py-1.5 font-semibold text-white hover:bg-amber-900 disabled:opacity-60"
+                    >
+                      Continue draft
+                    </button>
+                    <button
+                      type="button"
+                      onClick={discardHintDraft}
+                      disabled={extracting}
+                      className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold hover:bg-amber-100 disabled:opacity-60"
+                    >
+                      Discard
+                    </button>
+                  </div>
+                )}
+                {hintDay?.status === "published" && !hintDay.draft && (
+                  <p className="text-[13px] text-slate-600">
+                    This date is published. A new file is compared with it, and publishing changes only what differs.
+                  </p>
+                )}
+                {hintDay?.status === "unpublished" && !hintDay.draft && (
+                  <p className="text-[13px] text-slate-600">
+                    This date was unpublished. Publishing it again counts as a first publish: everyone with classes on it
+                    is sent the whole day.
+                  </p>
+                )}
 
                 <input
                   ref={fileInputRef}
                   type="file"
                   onChange={(e) => {
                     if (e.target.files?.[0]) handleFileSelect(e.target.files[0]);
+                    // So the same file, changed in Excel since, can be picked again.
+                    e.target.value = "";
                   }}
-                  accept=".jpg,.jpeg,.png,.webp,image/*"
+                  accept=".xlsx,.jpg,.jpeg,.png,.webp,image/*,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   className="sr-only"
                 />
 
@@ -449,17 +710,21 @@ export default function ScheduleImportFlow({
                 >
                   {selectedFile ? (
                     <div className="space-y-4">
-                      <div className="max-w-2xl mx-auto relative rounded-lg overflow-hidden border-2 border-emerald-200 bg-slate-50">
-                        <Image
-                          src={filePreviewUrl || ""}
-                          alt="Schedule preview"
-                          width={1200}
-                          height={800}
-                          unoptimized
-                          style={{ objectFit: "contain" }}
-                          className="w-full h-auto max-h-[420px] mx-auto"
-                        />
-                      </div>
+                      {filePreviewUrl ? (
+                        <div className="max-w-2xl mx-auto relative rounded-lg overflow-hidden border-2 border-emerald-200 bg-slate-50">
+                          <Image
+                            src={filePreviewUrl}
+                            alt="Schedule preview"
+                            width={1200}
+                            height={800}
+                            unoptimized
+                            style={{ objectFit: "contain" }}
+                            className="w-full h-auto max-h-[420px] mx-auto"
+                          />
+                        </div>
+                      ) : (
+                        <TableCellsIcon className="mx-auto h-12 w-12 text-emerald-600" aria-hidden="true" />
+                      )}
                       <div className="text-center">
                         <p className="text-sm font-medium text-emerald-700">{selectedFile.name}</p>
                         <p className="text-xs text-emerald-600">
@@ -471,13 +736,14 @@ export default function ScheduleImportFlow({
                           onClick={() => fileInputRef.current?.click()}
                           className="px-4 py-2 text-sm text-emerald-600 hover:text-emerald-700 font-medium rounded-lg hover:bg-emerald-50 border border-emerald-200"
                         >
-                          Change Photo
+                          {selectedKind === "excel" ? "Change File" : "Change Photo"}
                         </button>
                         <button
                           onClick={() => {
                             if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
                             setFilePreviewUrl(null);
                             setSelectedFile(null);
+                            setTabChoice(null);
                           }}
                           className="px-4 py-2 text-sm text-red-600 hover:text-red-700 font-medium rounded-lg hover:bg-red-50 border border-red-200"
                         >
@@ -491,7 +757,7 @@ export default function ScheduleImportFlow({
                         <DocumentArrowUpIcon className="w-8 h-8 text-emerald-600" />
                       </div>
                       <p className="text-sm font-medium text-slate-700">
-                        Drag & drop a photo of the daily schedule here
+                        Drag & drop the day&apos;s Excel sheet here, or a photo of it
                       </p>
                       <button
                         onClick={() => fileInputRef.current?.click()}
@@ -499,10 +765,21 @@ export default function ScheduleImportFlow({
                       >
                         Browse Files
                       </button>
-                      <p className="text-xs text-slate-400">JPG, PNG or WEBP · up to 20MB</p>
+                      <p className="text-xs text-slate-500">
+                        Excel (.xlsx) up to 10MB · JPG, PNG or WEBP up to 20MB
+                      </p>
                     </div>
                   )}
                 </div>
+
+                {tabChoice && (
+                  <SheetTabPicker
+                    choice={tabChoice}
+                    dateKey={dateHint}
+                    disabled={extracting}
+                    onPick={handleReadSheet}
+                  />
+                )}
 
                 {extractError && (
                   <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 space-y-1">
@@ -521,8 +798,8 @@ export default function ScheduleImportFlow({
                     Cancel
                   </button>
                   <button
-                    onClick={handleExtract}
-                    disabled={!selectedFile || extracting}
+                    onClick={() => (selectedKind === "excel" ? handleReadSheet() : handleExtract())}
+                    disabled={!selectedFile || extracting || !dateHint}
                     className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-medium hover:bg-emerald-700 shadow-lg shadow-emerald-500/25 disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
                   >
                     {extracting ? (
@@ -533,6 +810,8 @@ export default function ScheduleImportFlow({
                         </svg>
                         {extractStage || "Reading schedule… this can take up to a minute"}
                       </>
+                    ) : selectedFile && selectedKind === "excel" ? (
+                      "Read Sheet"
                     ) : (
                       "Extract Schedule"
                     )}
@@ -546,56 +825,68 @@ export default function ScheduleImportFlow({
                 {/* What was DETECTED, always — not only when something was
                     rejected. A silent summary is what let a one-cell reading of
                     a 23-row timetable pass as a finished job. */}
-                {extractNotice?.summary && (
+                {sheet && found?.summary && (
+                  <div className="shrink-0 border-b border-slate-200 bg-slate-50 px-4 sm:px-5 py-2 text-[12px] text-slate-700">
+                    <p>{sheetFound(found.summary)}</p>
+                    {warnings.length > 0 && (
+                      <ul className="mt-1 max-h-24 list-inside list-disc overflow-auto text-amber-800">
+                        {warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                {!sheet && found?.summary && (
                   <div
                     className={`shrink-0 mx-4 sm:mx-5 mt-3 rounded-lg border px-3 py-2 ${
-                      extractNotice.incomplete
+                      found.incomplete
                         ? "border-red-300 bg-red-50"
-                        : extractNotice.summary.needsReview > 0 || extractNotice.rejectedCount > 0
+                        : found.summary.needsReview > 0 || (found.rejectedCount ?? 0) > 0
                           ? "border-amber-300 bg-amber-50"
                           : "border-emerald-200 bg-emerald-50"
                     }`}
                   >
                     <p
                       className={`text-sm font-semibold ${
-                        extractNotice.incomplete
+                        found.incomplete
                           ? "text-red-900"
-                          : extractNotice.summary.needsReview > 0 || extractNotice.rejectedCount > 0
+                          : found.summary.needsReview > 0 || (found.rejectedCount ?? 0) > 0
                             ? "text-amber-900"
                             : "text-emerald-900"
                       }`}
                     >
-                      {extractNotice.incomplete
+                      {found.incomplete
                         ? "This reading looks incomplete"
-                        : `Detected ${extractNotice.summary.sections} timetable section${
-                            extractNotice.summary.sections === 1 ? "" : "s"
+                        : `Detected ${found.summary.sections} timetable section${
+                            found.summary.sections === 1 ? "" : "s"
                           }`}
                     </p>
                     <ul className="mt-1 grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-0.5 text-xs text-slate-700">
-                      <li>{extractNotice.summary.sections} timetable sections</li>
-                      <li>{extractNotice.summary.rowLabels} class/batch rows</li>
-                      <li>{extractNotice.summary.timeColumns} time slots</li>
-                      <li>{extractNotice.summary.populatedCells} populated cells</li>
-                      <li>{extractNotice.summary.offCells} OFF cells ignored</li>
-                      <li>{extractNotice.summary.rejectedCells} cells rejected</li>
+                      <li>{found.summary.sections} timetable sections</li>
+                      <li>{found.summary.rowLabels} class/batch rows</li>
+                      <li>{found.summary.timeColumns} time slots</li>
+                      <li>{found.summary.populatedCells} populated cells</li>
+                      <li>{found.summary.offCells} OFF cells ignored</li>
+                      <li>{found.summary.rejectedCells} cells rejected</li>
                       <li className="font-medium text-emerald-800">
-                        {extractNotice.summary.resolved} extracted
+                        {found.summary.resolved} extracted
                       </li>
                       <li className="font-medium text-amber-800">
-                        {extractNotice.summary.needsReview} need review
+                        {found.summary.needsReview} need review
                       </li>
                       <li className="font-medium text-slate-800">
-                        {extractNotice.summary.entries} entries total
+                        {found.summary.entries} entries total
                       </li>
                     </ul>
-                    {extractNotice.warnings.length > 0 && (
+                    {warnings.length > 0 && (
                       <ul className="mt-1.5 list-inside list-disc text-xs text-slate-700">
-                        {extractNotice.warnings.map((w, i) => (
+                        {warnings.map((w, i) => (
                           <li key={i}>{w}</li>
                         ))}
                       </ul>
                     )}
-                    {extractNotice.incomplete && (
+                    {found.incomplete && (
                       <label className="mt-2 flex items-start gap-2 text-xs text-red-900">
                         <input
                           type="checkbox"
@@ -613,47 +904,113 @@ export default function ScheduleImportFlow({
                 )}
                 <div className="flex-1 overflow-hidden">
                   <ScheduleImportReviewPanel
-                    imageUrl={imageUrl}
+                    imageUrl={found?.imageUrl ?? ""}
+                    sheet={sheet}
                     date={scheduleDate}
                     onDateChange={setScheduleDate}
                     entries={entries}
                     onEntriesChange={setEntries}
                     issues={issues}
-                    validating={validating}
+                    validating={saveState === "saving"}
                     batches={batches}
                     teachers={teachers}
                     timeSlots={visibleTimeSlots}
                     classLevels={classLevels}
                   />
                 </div>
-                <div className="shrink-0 border-t border-slate-200 px-4 sm:px-5 py-2 flex items-center justify-between gap-3">
-                  <div className="text-[12px]">
-                    {saveError ? (
-                      <span className="text-red-600 font-medium">{saveError}</span>
-                    ) : (
+                <div className="shrink-0 border-t border-slate-200 px-4 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 text-[12px]">
+                    <button
+                      onClick={startOver}
+                      disabled={busy !== null}
+                      title="Read another file. This draft stays until the new file replaces it."
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-[13px] font-medium hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Start Over
+                    </button>
+                    <span role="status">
+                      {overtaken ? (
+                        <span className="font-medium text-red-700">
+                          Someone else changed or published this draft in the meantime.
+                        </span>
+                      ) : problem ? (
+                        <span className="font-medium text-red-700">{problem}</span>
+                      ) : (
+                        <span className="text-slate-500">{saveState === "saving" ? "Saving draft…" : "Draft saved"}</span>
+                      )}
+                    </span>
+                    {overtaken ? (
                       <button
-                        onClick={resetAll}
-                        disabled={saving}
-                        className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-[13px] font-medium hover:bg-slate-50 disabled:opacity-50"
+                        onClick={() => loadDraft(saver.current?.dateKey ?? scheduleDate)}
+                        className="font-semibold text-emerald-700 underline hover:text-emerald-800"
                       >
-                        Start Over
+                        Open the latest
                       </button>
-                    )}
+                    ) : saveState === "failed" ? (
+                      <button
+                        onClick={saveNow}
+                        className="font-semibold text-emerald-700 underline hover:text-emerald-800"
+                      >
+                        Try again
+                      </button>
+                    ) : null}
                   </div>
                   <div className="flex items-center gap-3">
-                    {unresolvedCount > 0 && (
+                    {sheet && blockedCount > 0 ? (
+                      <span className="text-[12px] font-medium text-red-700">
+                        {blockedCount} {blockedCount === 1 ? "entry" : "entries"} to fix before publishing
+                      </span>
+                    ) : unresolvedCount > 0 ? (
                       <span className="text-[12px] text-amber-700">
                         {unresolvedCount} {unresolvedCount === 1 ? "entry needs" : "entries need"} review
                       </span>
-                    )}
+                    ) : null}
                     <button
-                      onClick={handleConfirmSave}
-                      disabled={saving || validating || hasBlockingIssue || entries.length === 0 || saveBlockedByIncomplete}
-                      className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-[13px] font-semibold hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+                      onClick={() => comparePublished()}
+                      disabled={busy !== null || overtaken || hasBlockingIssue || blockedByIncomplete}
+                      className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-[13px] font-semibold hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed"
                     >
-                      {saving ? "Saving…" : "Save Schedule"}
+                      {busy === "comparing" ? "Comparing…" : "Publish…"}
                     </button>
                   </div>
+                </div>
+              </>
+            )}
+
+            {step === "publish" && preview && (
+              <>
+                <div className="flex-1 overflow-auto p-4 sm:p-6 space-y-4">
+                  <DayConfirmations
+                    confirmations={preview.confirmations}
+                    ticked={confirmed}
+                    onChange={setConfirmed}
+                    disabled={busy !== null}
+                  />
+                  <DayChanges preview={preview} />
+                </div>
+                <div className="shrink-0 border-t border-slate-200 px-4 sm:px-5 py-3 flex flex-wrap items-center justify-end gap-3">
+                  {problem && (
+                    <span role="alert" className="mr-auto text-[13px] font-medium text-red-700">
+                      {problem}
+                    </span>
+                  )}
+                  <button
+                    onClick={() => {
+                      setProblem(null);
+                      setStep("review");
+                    }}
+                    disabled={busy !== null}
+                    className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 text-sm font-medium hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    Back to review
+                  </button>
+                  <button
+                    onClick={handlePublish}
+                    disabled={busy !== null || !allConfirmed(preview.confirmations, confirmed)}
+                    className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {busy ? "Publishing…" : "Publish"}
+                  </button>
                 </div>
               </>
             )}
@@ -664,13 +1021,10 @@ export default function ScheduleImportFlow({
                   <CheckCircleIcon className="w-9 h-9 text-emerald-600" />
                 </div>
                 <div>
-                  <h4 className="text-lg font-bold text-slate-800">Schedule saved</h4>
-                  <p className="text-sm text-slate-500 mt-1">
-                    {savedCounts?.created ?? 0} class{savedCounts?.created === 1 ? "" : "es"} added for{" "}
-                    {scheduleDate} · {savedCounts?.studentsNotified ?? 0} batch group
-                    {savedCounts?.studentsNotified === 1 ? "" : "s"} and {savedCounts?.teachersNotified ?? 0}{" "}
-                    teacher{savedCounts?.teachersNotified === 1 ? "" : "s"} notified.
-                  </p>
+                  <h4 className="text-lg font-bold text-slate-800">
+                    {published?.changed ? `Published as version ${published.version}` : "Nothing changed"}
+                  </h4>
+                  <p className="text-sm text-slate-500 mt-1">{published && publishedSentence(published)}</p>
                 </div>
                 <div className="flex items-center gap-3">
                   <button
@@ -682,10 +1036,7 @@ export default function ScheduleImportFlow({
                     Send to All (Phase 2)
                   </button>
                   <button
-                    onClick={() => {
-                      onImported(scheduleDate);
-                      resetAll();
-                    }}
+                    onClick={() => onPublished(scheduleDate)}
                     className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-medium hover:bg-emerald-700 shadow-lg shadow-emerald-500/25"
                   >
                     Done

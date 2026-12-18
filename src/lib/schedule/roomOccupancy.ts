@@ -7,7 +7,9 @@
  * module lays them against whichever slot set the admin is viewing, so the
  * report always matches the timetable grid on screen.
  */
+import type { DayInfo } from "./dayView";
 import type { ScheduleRoom } from "./rooms";
+import { nowSlotIST, todayKey } from "../istDate";
 
 export interface OccupancySession {
   ids: string[];
@@ -25,6 +27,8 @@ export interface OccupancySession {
 
 export interface RoomOccupancyPayload {
   date: string;
+  /** Missing from older servers. */
+  day?: DayInfo;
   dayOfWeek: number;
   holiday: { name: string; type: string } | null;
   rooms: ScheduleRoom[];
@@ -83,10 +87,13 @@ function cellFor(sessions: OccupancySession[], slot: OccupancySlot): OccupancyCe
   const inSlot = sessions.filter((s) => overlaps(s, slot));
   if (inSlot.length === 0) return { status: "vacant", sessions: [] };
   // Two different occupancies overlapping EACH OTHER inside this slot. Two
-  // back-to-back half-hour classes inside an hour slot are not a clash.
-  for (let i = 0; i < inSlot.length; i += 1) {
-    for (let j = i + 1; j < inSlot.length; j += 1) {
-      if (overlaps(inSlot[i], inSlot[j])) return { status: "clash", sessions: inSlot };
+  // back-to-back half-hour classes inside an hour slot are not a clash. Nor are
+  // two classes one teacher takes together: the server knows who teaches, so it
+  // says which sessions clash.
+  const clashing = inSlot.filter((s) => s.clash);
+  for (let i = 0; i < clashing.length; i += 1) {
+    for (let j = i + 1; j < clashing.length; j += 1) {
+      if (overlaps(clashing[i], clashing[j])) return { status: "clash", sessions: inSlot };
     }
   }
   return { status: "occupied", sessions: inSlot };
@@ -129,6 +136,10 @@ export function buildOccupancyGrid(payload: RoomOccupancyPayload, slots: Occupan
   const noRoom = byRoom.get(null) ?? [];
   if (noRoom.length) {
     pushRow({ key: "no-room", label: "No room set", room: null, available: false, note: "Classes without a room" }, noRoom);
+    // Classes that share only the LACK of a room are in nobody's way.
+    for (const cell of rows[rows.length - 1].cells) {
+      if (cell.status === "clash") cell.status = "occupied";
+    }
   }
 
   const availableRows = rows.filter((r) => r.available);
@@ -154,14 +165,12 @@ export function buildOccupancyGrid(payload: RoomOccupancyPayload, slots: Occupan
   };
 }
 
-/** Local YYYY-MM-DD (not toISOString, which is the UTC date — the previous day before 05:30 IST). */
-export function localDateKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-/** Index of the slot running right now on `dateKey`, or -1. */
+/**
+ * Index of the slot running right now on `dateKey` (an IST date), or -1.
+ * "Now" is the IST clock, whatever the device's timezone.
+ */
 export function currentSlotIndex(slots: OccupancySlot[], dateKey: string, now: Date = new Date()): number {
-  if (localDateKey(now) !== dateKey) return -1;
-  const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  if (todayKey(now) !== dateKey) return -1;
+  const hhmm = nowSlotIST(now);
   return slots.findIndex((slot) => slot.start <= hhmm && hhmm < slot.end);
 }

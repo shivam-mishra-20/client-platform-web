@@ -3,17 +3,20 @@
  * Room Occupancy — which rooms are occupied and which are vacant, slot by slot,
  * for one date. A tab on the Schedule page.
  *
- * Read-only. Data: `GET /schedule/room-occupancy?date=` (weekly classes for the
- * weekday + that date's custom classes, the same rules as the staffroom view),
- * laid against the time slots the page is currently showing.
+ * Read-only. Data: `GET /schedule/room-occupancy?date=YYYY-MM-DD` (an IST
+ * date: that date's daily schedule if it has one, else the weekly classes for
+ * the weekday — the same rule as every schedule view), laid against the time
+ * slots the page is currently showing. The last row names the rooms free in
+ * each slot.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
+import { addDays, formatDateKey, todayKey } from "@/lib/istDate";
+import { daySourceLabel } from "@/lib/schedule/dayView";
 import {
   buildOccupancyGrid,
   currentSlotIndex,
-  localDateKey,
   type OccupancyCell,
   type OccupancySession,
   type OccupancySlot,
@@ -23,8 +26,9 @@ import { parseRooms } from "@/lib/schedule/rooms";
 
 interface RoomOccupancyViewProps {
   slots: OccupancySlot[];
-  date: Date;
-  onDateChange: (date: Date) => void;
+  /** The IST date shown, "YYYY-MM-DD". */
+  dateKey: string;
+  onDateChange: (dateKey: string) => void;
   classLabel: (key: string) => string;
   instituteName: string;
   /** Bump to refetch (e.g. after rooms are saved). */
@@ -33,7 +37,7 @@ interface RoomOccupancyViewProps {
 
 function sessionLine(s: OccupancySession, classLabel: (key: string) => string): string {
   const who = [classLabel(s.classLevel), s.batches.join(", ")].filter(Boolean).join(" · ");
-  return `${s.subject} — ${who}${s.teacherName ? ` — ${s.teacherName}` : ""}`;
+  return `${s.kind === "exam" ? "Test: " : ""}${s.subject} — ${who}${s.teacherName ? ` — ${s.teacherName}` : ""}`;
 }
 
 function cellTitle(cell: OccupancyCell, classLabel: (key: string) => string): string {
@@ -44,13 +48,12 @@ function cellTitle(cell: OccupancyCell, classLabel: (key: string) => string): st
 
 export default function RoomOccupancyView({
   slots,
-  date,
+  dateKey,
   onDateChange,
   classLabel,
   instituteName,
   refreshKey = 0,
 }: RoomOccupancyViewProps) {
-  const dateKey = localDateKey(date);
   const [payload, setPayload] = useState<RoomOccupancyPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -81,13 +84,9 @@ export default function RoomOccupancyView({
   const grid = useMemo(() => (payload ? buildOccupancyGrid(payload, slots) : null), [payload, slots]);
   const nowIndex = useMemo(() => currentSlotIndex(slots, dateKey), [slots, dateKey]);
 
-  const shiftDay = (days: number) => {
-    const next = new Date(date);
-    next.setDate(next.getDate() + days);
-    onDateChange(next);
-  };
+  const shiftDay = (days: number) => onDateChange(addDays(dateKey, days));
 
-  const dateLabel = date.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const dateLabel = formatDateKey(dateKey, "en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
   const exportToExcel = async () => {
     if (!grid || !payload) return;
@@ -215,7 +214,7 @@ export default function RoomOccupancyView({
           room: nameOf(s.roomNumber),
           start: s.start,
           end: s.end,
-          subject: s.subject,
+          subject: s.kind === "exam" ? `Test: ${s.subject}` : s.subject,
           classLevel: classLabel(s.classLevel),
           batches: s.batches.join(", "),
           teacher: s.teacherName,
@@ -255,7 +254,7 @@ export default function RoomOccupancyView({
               </svg>
             </button>
           </div>
-          <button onClick={() => onDateChange(new Date())} className="text-sm text-emerald-600 font-medium hover:text-emerald-700 underline">
+          <button onClick={() => onDateChange(todayKey())} className="text-sm text-emerald-600 font-medium hover:text-emerald-700 underline">
             Jump to Today
           </button>
         </div>
@@ -282,6 +281,8 @@ export default function RoomOccupancyView({
       </div>
 
       {error && <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700 font-medium">{error}</div>}
+
+      {payload?.day && <p className="text-sm font-medium text-slate-600">{daySourceLabel(payload.day)}</p>}
 
       {payload?.holiday && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">
@@ -310,19 +311,16 @@ export default function RoomOccupancyView({
             ))}
           </div>
 
-          {(grid.summary.clashCells > 0 || grid.summary.withoutRoom > 0) && (
-            <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700 space-y-1">
-              {grid.summary.clashCells > 0 && (
-                <p>
-                  <strong>{grid.summary.clashCells}</strong> slot{grid.summary.clashCells === 1 ? " has" : "s have"} two different classes in the same
-                  room (marked red below).
-                </p>
-              )}
-              {grid.summary.withoutRoom > 0 && (
-                <p>
-                  <strong>{grid.summary.withoutRoom}</strong> class{grid.summary.withoutRoom === 1 ? " has" : "es have"} no room set.
-                </p>
-              )}
+          {grid.summary.clashCells > 0 && (
+            <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">
+              <strong>{grid.summary.clashCells}</strong> slot{grid.summary.clashCells === 1 ? " has" : "s have"} two different classes in the same
+              room (marked red below).
+            </div>
+          )}
+          {/* A class may have no room, so this is for information only. */}
+          {grid.summary.withoutRoom > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">
+              <strong>{grid.summary.withoutRoom}</strong> class{grid.summary.withoutRoom === 1 ? " has" : "es have"} no room set.
             </div>
           )}
 
@@ -395,7 +393,10 @@ export default function RoomOccupancyView({
                                 {cell.status === "clash" && <p className="text-[9px] font-bold text-red-600 uppercase">Clash</p>}
                                 {cell.sessions.map((s) => (
                                   <div key={s.ids.join("+")} className="leading-tight">
-                                    <p className="font-semibold text-xs text-slate-800 truncate">{s.subject}</p>
+                                    <p className="font-semibold text-xs text-slate-800 truncate">
+                                      {s.kind === "exam" && <span className="text-rose-700">Test: </span>}
+                                      {s.subject}
+                                    </p>
                                     <p className="text-[10px] text-slate-600 truncate">
                                       {[classLabel(s.classLevel), s.batches.join(", ")].filter(Boolean).join(" · ")}
                                     </p>
@@ -409,16 +410,16 @@ export default function RoomOccupancyView({
                       </tr>
                     ))}
                     <tr className="bg-emerald-50/60">
-                      <td className="px-4 py-2 sticky left-0 bg-emerald-50 border-r border-slate-200 z-10 text-xs font-bold text-emerald-800">
-                        Vacant rooms
+                      <td className="px-4 py-2 sticky left-0 bg-emerald-50 border-r border-slate-200 z-10 text-xs font-bold text-emerald-800 align-top">
+                        Free rooms
                       </td>
                       {grid.freeBySlot.map((free, i) => (
                         <td
                           key={slots[i].start}
-                          className="px-2 py-2 border-r border-slate-100 text-center text-xs font-semibold text-emerald-800"
-                          title={free.map((r) => r.name).join(", ") || "None"}
+                          className="px-2 py-2 border-r border-slate-100 text-center text-xs text-emerald-800 align-top"
                         >
-                          {free.length}
+                          <span className="block font-bold">{free.length || "None"}</span>
+                          {free.map((r) => r.name).join(", ")}
                         </td>
                       ))}
                     </tr>
@@ -438,7 +439,7 @@ export default function RoomOccupancyView({
             <span className="flex items-center gap-1.5">
               <span className="w-3 h-3 rounded bg-red-100 border border-red-300" /> Clash (two classes, one room)
             </span>
-            <span>Hover a cell for full details. Weekly classes and this date&apos;s custom classes are both counted.</span>
+            <span>Hover a cell for full details. Shows this date&apos;s daily schedule, or the weekly timetable when the date has none.</span>
           </div>
         </>
       ) : null}

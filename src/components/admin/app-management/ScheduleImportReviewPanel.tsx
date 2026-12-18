@@ -1,6 +1,41 @@
 "use client";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  chooseClass,
+  chooseRoom,
+  chooseTeachers,
+  missingRoomLabel,
+  nameTeacher,
+  settleUnreadText,
+  withDefaultSubject,
+} from "@/lib/schedule/importReview";
+import {
+  answerEverywhere,
+  offerStands,
+  printedMainTeacher,
+  printedRoom,
+  rowsStillAsking,
+  withOffer,
+  withoutOffer,
+  type NameOffer,
+} from "@/lib/schedule/rememberName";
 import { roomName, useScheduleRooms } from "@/lib/schedule/rooms";
+import { isScheduleDate } from "@/lib/schedule/scheduleDays";
+import {
+  batchesOf,
+  cellRef,
+  groupKeyOf,
+  groupTitleOf,
+  sheetLabelOf,
+  type ImportedSheet,
+} from "@/lib/schedule/sheetImport";
+import { teachersLabel, type CoTeacher } from "@/lib/schedule/teachers";
+import { permissionsDecision, permits } from "@/lib/tenant/access";
+import { useTenant } from "@/lib/tenant/context";
+import CoTeacherPicker from "./CoTeacherPicker";
+import ImportedSheetGrid, { type SheetCellState } from "./ImportedSheetGrid";
+import RememberNames from "./RememberNames";
+import SheetRowFixes, { fixesNeeded } from "./SheetRowFixes";
 import {
   ZoomIn,
   ZoomOut,
@@ -40,18 +75,35 @@ export interface ScheduleImportEntry {
     | "needs-selection"
     | "no-batches"
     | "unknown-class"
-    | "no-org-context";
+    | "no-org-context"
+    // Excel import: the printed label is none of the institute's batches.
+    | "unknown-batch";
   /** The organization's real batches for this class. */
   availableBatches?: string[];
   /** Existing batches the hint might mean. Ordering help, never a decision. */
   batchSuggestions?: string[];
   startTimeSlot: string;
   endTimeSlot: string;
+  /** Null when the cell has no room, or names one that is not on the list. */
   roomNumber: number | null;
+  /** The room as printed, when it is not on the list ("P2"). */
+  roomText?: string;
   teacherId: string;
   teacherName: string;
+  /** Everyone else teaching it: "Kamal sir/ Soniya ma'am". */
+  coTeachers?: CoTeacher[];
   note?: string;
   subject: string;
+  /** The organization's subject, when the cell names one. */
+  subjectId?: string;
+  /** "exam" for a test ("Bio test"). */
+  type?: "class" | "exam";
+  /** Text in the cell that the server could not place (Excel import). */
+  unparsedText?: string;
+  /** Where the Excel import read it: "16-12-2026!C7". */
+  sourceCell?: string;
+  /** What the sheet or photo prints for it. */
+  source?: { rowLabel?: string; columnLabel?: string; rawText?: string };
   confidence: "high" | "low";
   needsReview: boolean;
   uncertainFields: string[];
@@ -60,7 +112,10 @@ export interface ScheduleImportEntry {
 export interface ScheduleImportIssue {
   tempId?: string;
   field?: string;
-  severity: "error" | "warning";
+  /** "info" is worth saying (a combined class) but is not a problem. */
+  severity: "error" | "warning" | "info";
+  /** Which check it comes from. */
+  rule?: string;
   message: string;
 }
 
@@ -83,10 +138,12 @@ interface TimeSlotOption {
 
 interface ScheduleImportReviewPanelProps {
   imageUrl: string;
+  /** The workbook's tab, for an Excel import; shown where the photo would be. */
+  sheet: ImportedSheet | null;
   date: string;
   onDateChange: (date: string) => void;
   entries: ScheduleImportEntry[];
-  onEntriesChange: (entries: ScheduleImportEntry[]) => void;
+  onEntriesChange: Dispatch<SetStateAction<ScheduleImportEntry[]>>;
   issues: ScheduleImportIssue[];
   validating: boolean;
   batches: BatchOption[];
@@ -99,9 +156,32 @@ const FIELD_LABELS: Record<string, string> = {
   classLevel: "Class unclear",
   batch: "Existing batch selection required",
   teacherName: "Teacher unmatched",
-  roomNumber: "Room unclear",
+  roomNumber: "Room missing",
   startTimeSlot: "Start time unclear",
   endTimeSlot: "End time unclear",
+};
+
+/** A check's name on the row's badge; its full sentence is in the tooltip. */
+const RULE_LABELS: Record<string, string> = {
+  classRequired: "Class",
+  unknownBatch: "Batch",
+  batchSelectionRequired: "Batch",
+  batchMustExist: "Batch",
+  unknownTeacher: "Teacher",
+  missingTeacher: "No teacher",
+  unknownRoom: "Room",
+  roomRange: "Room",
+  missingRoom: "No room",
+  subjectMissing: "No subject",
+  unparsedText: "Unread text",
+  timeRequired: "Time",
+  timeOrder: "Time",
+  roomDoubleBooking: "Room clash",
+  teacherDoubleBooking: "Teacher clash",
+  duplicateClass: "Same class twice",
+  teacherOnLeave: "On leave",
+  roomSharedWithoutTeacher: "Room shared",
+  teacherSharedWithoutRoom: "Teacher shared",
 };
 
 type StatusKind = "valid" | "review" | "conflict";
@@ -116,19 +196,11 @@ function to12h(hhmm: string): string {
   return `${h12}:${m} ${period}`;
 }
 
-/** Every batch on an entry, tolerating the older single-value shape. */
-function batchesOf(e: ScheduleImportEntry): string[] {
-  const raw = [...(e.batches ?? []), e.batch];
-  return Array.from(new Set(raw.map((b) => (b ?? "").trim()).filter(Boolean)));
-}
-
-function groupKeyOf(e: ScheduleImportEntry): string {
-  return `${e.classLevel}|${batchesOf(e).join("+")}`;
-}
-
-function groupLabelOf(e: ScheduleImportEntry): string {
-  const names = batchesOf(e);
-  return `Class ${e.classLevel || "?"}${names.length ? " " + names.join(" + ") : ""}`;
+/** "3:30 – 4:30 PM"; "11:30 AM – 12:30 PM" when the two differ. Fits beside the sheet's Cell column. */
+function timeRange(start: string, end: string): string {
+  const from = to12h(start);
+  const to = to12h(end);
+  return `${from.slice(-3) === to.slice(-3) ? from.slice(0, -3) : from} – ${to}`;
 }
 
 function newBlankEntry(defaultClassLevel: string): ScheduleImportEntry {
@@ -142,6 +214,8 @@ function newBlankEntry(defaultClassLevel: string): ScheduleImportEntry {
     roomNumber: null,
     teacherId: "",
     teacherName: "",
+    coTeachers: [],
+    type: "class",
     note: "",
     subject: "",
     confidence: "high",
@@ -152,6 +226,7 @@ function newBlankEntry(defaultClassLevel: string): ScheduleImportEntry {
 
 export default function ScheduleImportReviewPanel({
   imageUrl,
+  sheet,
   date,
   onDateChange,
   entries,
@@ -163,6 +238,9 @@ export default function ScheduleImportReviewPanel({
   timeSlots,
   classLevels,
 }: ScheduleImportReviewPanelProps) {
+  // A year passes through 0002 and 0020 while it is typed; those are not used.
+  const [typedDate, setTypedDate] = useState(date);
+  useEffect(() => setTypedDate(date), [date]);
   const [zoom, setZoom] = useState(1);
   const [fitWidth, setFitWidth] = useState(true);
   const [filter, setFilter] = useState<FilterKind>("all");
@@ -172,6 +250,24 @@ export default function ScheduleImportReviewPanel({
   // The institute's switched-on rooms (Manage Rooms), not a fixed 1–11.
   const { rooms: scheduleRooms } = useScheduleRooms();
   const roomChoices = scheduleRooms.filter((room) => room.active);
+
+  // Excel import: the cell being looked at, in the sheet and in the table, and
+  // the unknown names just settled, which can be remembered for the next sheet.
+  const fromSheet = sheet !== null;
+  const [activeRef, setActiveRef] = useState("");
+  const [rowToShow, setRowToShow] = useState<{ ref: string } | null>(null);
+  const [offers, setOffers] = useState<NameOffer[]>([]);
+  const tableRef = useRef<HTMLDivElement>(null);
+  const tenant = useTenant();
+  const canNameBatches = permits(permissionsDecision(tenant.context?.permissions, ["batches.manage"]));
+
+  // After the filters have let the row back in.
+  useEffect(() => {
+    if (!rowToShow) return;
+    tableRef.current
+      ?.querySelector(`[data-cell="${CSS.escape(rowToShow.ref)}"]`)
+      ?.scrollIntoView({ block: "center" });
+  }, [rowToShow]);
 
   const issuesByTempId = useMemo(() => {
     const map = new Map<string, ScheduleImportIssue[]>();
@@ -189,7 +285,7 @@ export default function ScheduleImportReviewPanel({
   const statusOf = (e: ScheduleImportEntry): StatusKind => {
     const rowIssues = issuesByTempId.get(e.tempId) || [];
     if (rowIssues.some((i) => i.severity === "error")) return "conflict";
-    if (e.needsReview || rowIssues.length > 0) return "review";
+    if (e.needsReview || rowIssues.some((i) => i.severity === "warning")) return "review";
     return "valid";
   };
 
@@ -210,7 +306,7 @@ export default function ScheduleImportReviewPanel({
   const groupOptions = useMemo(() => {
     const seen = new Map<string, string>();
     entries.forEach((e) => {
-      if (!seen.has(groupKeyOf(e))) seen.set(groupKeyOf(e), groupLabelOf(e));
+      if (!seen.has(groupKeyOf(e))) seen.set(groupKeyOf(e), groupTitleOf(e));
     });
     return Array.from(seen.entries());
   }, [entries]);
@@ -223,7 +319,7 @@ export default function ScheduleImportReviewPanel({
       if (filter === "conflict" && status !== "conflict") return;
       const key = groupKeyOf(e);
       if (groupFilter && key !== groupFilter) return;
-      if (!map.has(key)) map.set(key, { label: groupLabelOf(e), rows: [] });
+      if (!map.has(key)) map.set(key, { label: groupTitleOf(e), rows: [] });
       map.get(key)!.rows.push(e);
     });
     for (const g of map.values()) {
@@ -233,12 +329,86 @@ export default function ScheduleImportReviewPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries, filter, groupFilter, issuesByTempId]);
 
+  // Each cell of the sheet that became a class, by its worst row.
+  const cellStates = useMemo(() => {
+    const worst: Record<SheetCellState, number> = { valid: 0, review: 1, conflict: 2 };
+    const states = new Map<string, SheetCellState>();
+    for (const e of entries) {
+      const ref = cellRef(e.sourceCell);
+      if (!ref) continue;
+      const status = statusOf(e);
+      const known = states.get(ref);
+      if (!known || worst[status] > worst[known]) states.set(ref, status);
+    }
+    return states;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entries, issuesByTempId]);
+
+  /** A cell was clicked in the sheet: find its row, whatever is filtered out or folded away. */
+  function showRowOf(ref: string) {
+    setFilter("all");
+    setGroupFilter("");
+    setCollapsed(new Set());
+    setActiveRef(ref);
+    setRowToShow({ ref });
+  }
+
   function updateEntry(tempId: string, patch: Partial<ScheduleImportEntry>) {
-    onEntriesChange(entries.map((e) => (e.tempId === tempId ? { ...e, ...patch } : e)));
+    onEntriesChange((current) => current.map((e) => (e.tempId === tempId ? { ...e, ...patch } : e)));
   }
 
   function removeEntry(tempId: string) {
-    onEntriesChange(entries.filter((e) => e.tempId !== tempId));
+    onEntriesChange((current) => current.filter((e) => e.tempId !== tempId));
+  }
+
+  /** Offer to remember what an unknown name on the sheet turned out to be. */
+  function offerName(offer: NameOffer) {
+    if (fromSheet) setOffers((current) => withOffer(current, offer));
+  }
+
+  function pickRoom(entry: ScheduleImportEntry, roomNumber: number | null) {
+    const printed = printedRoom(entry, offers);
+    updateEntry(entry.tempId, chooseRoom(entry, roomNumber));
+    if (printed && roomNumber !== null) {
+      offerName({
+        kind: "room",
+        printed,
+        targetId: String(roomNumber),
+        targetName: roomName(scheduleRooms, roomNumber),
+        tempId: entry.tempId,
+      });
+    }
+  }
+
+  function offerTeacher(entry: ScheduleImportEntry, printed: string, teacher: TeacherOption) {
+    if (!printed) return;
+    offerName({ kind: "teacher", printed, targetId: teacher.id, targetName: teacher.name, tempId: entry.tempId });
+  }
+
+  function pickMainTeacher(entry: ScheduleImportEntry, teacherId: string) {
+    const teacher = teachers.find((t) => t.id === teacherId);
+    const changed = { ...entry, ...chooseTeachers(entry, { teacherId, teacherName: teacher?.name ?? "" }) };
+    updateEntry(entry.tempId, withDefaultSubject(changed, sheet?.defaultSubjects));
+    if (teacher) offerTeacher(entry, printedMainTeacher(entry, offers), teacher);
+  }
+
+  function pickUnknownTeacher(entry: ScheduleImportEntry, printed: string, teacher: TeacherOption | null) {
+    const changed = { ...entry, ...nameTeacher(entry, printed, teacher) };
+    updateEntry(entry.tempId, withDefaultSubject(changed, sheet?.defaultSubjects));
+    if (teacher) offerTeacher(entry, printed, teacher);
+  }
+
+  function pickClass(rows: ScheduleImportEntry[], classLevel: string) {
+    const picked = new Set(rows.map((r) => r.tempId));
+    const available = batchNamesForClass(classLevel);
+    onEntriesChange((current) =>
+      current.map((e) => (picked.has(e.tempId) ? { ...e, ...chooseClass(e, classLevel, available) } : e))
+    );
+  }
+
+  /** The class has no batches, so the sheet's line is for everyone in it. */
+  function setWholeClass(rows: ScheduleImportEntry[], on: boolean) {
+    rows.forEach((r) => updateEntry(r.tempId, { batchStatus: on ? "no-batches" : "unknown-batch" }));
   }
 
   function batchNamesForClass(classLevel: string): string[] {
@@ -265,8 +435,17 @@ export default function ScheduleImportReviewPanel({
    */
   function setGroupBatches(rows: ScheduleImportEntry[], names: string[]) {
     const selected = Array.from(new Set(names.map((n) => n.trim()).filter(Boolean)));
-    onEntriesChange(
-      entries.map((e) => {
+    const [first] = rows;
+    if (first?.batchStatus === "unknown-batch" && selected.length === 1) {
+      const named = batches.filter((b) => b.name === selected[0]);
+      const batch = named.find((b) => b.classLevels.includes(first.classLevel)) ?? named[0];
+      const printed = sheetLabelOf(first);
+      if (batch && printed && canNameBatches) {
+        offerName({ kind: "batch", printed, targetId: batch._id, targetName: batch.name, tempId: first.tempId });
+      }
+    }
+    onEntriesChange((current) =>
+      current.map((e) => {
         if (!rows.some((r) => r.tempId === e.tempId)) return e;
         const uncertain = selected.length
           ? e.uncertainFields.filter((f) => f !== "batch")
@@ -300,10 +479,20 @@ export default function ScheduleImportReviewPanel({
     const status = statusOf(entry);
     const rowIssues = issuesByTempId.get(entry.tempId) || [];
     const reasons = [
-      ...rowIssues.map((i) => i.message),
+      ...rowIssues.filter((i) => i.severity !== "info").map((i) => i.message),
       ...entry.uncertainFields.map((f) => FIELD_LABELS[f] || f),
     ];
     const title = reasons.join("\n") || "Looks good";
+
+    // "Room", and how many other checks the row has open: "Room +1".
+    const labelOf = (severity: "error" | "warning", fallback: string) => {
+      const labels = Array.from(
+        new Set(
+          rowIssues.filter((i) => i.severity === severity).map((i) => RULE_LABELS[i.rule ?? ""] ?? fallback)
+        )
+      );
+      return `${labels[0] ?? fallback}${labels.length > 1 ? ` +${labels.length - 1}` : ""}`;
+    };
 
     if (status === "conflict") {
       const short = rowIssues.find((i) => i.severity === "error")?.field;
@@ -313,19 +502,31 @@ export default function ScheduleImportReviewPanel({
           className="inline-flex items-center gap-1 text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded cursor-help"
         >
           <X className="w-3 h-3 shrink-0" />
-          {short === "teacherId" ? "Teacher" : short === "roomNumber" ? "Room" : "Conflict"}
+          {fromSheet
+            ? labelOf("error", "Conflict")
+            : short === "teacherId"
+              ? "Teacher"
+              : short === "roomNumber"
+                ? "Room"
+                : "Conflict"}
         </span>
       );
     }
     if (status === "review") {
-      const first = entry.uncertainFields[0];
+      const first =
+        entry.uncertainFields[0] ??
+        (!fromSheet && rowIssues.find((i) => i.severity === "warning")?.field === "roomNumber" ? "roomNumber" : undefined);
       return (
         <span
           title={title}
           className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded cursor-help"
         >
           <AlertTriangle className="w-3 h-3 shrink-0" />
-          {first ? (FIELD_LABELS[first] || first).replace(/ unclear| unmatched/, "") : "Review"}
+          {first
+            ? (FIELD_LABELS[first] || first).replace(/ unclear| unmatched/, "")
+            : fromSheet
+              ? labelOf("warning", "Review")
+              : "Review"}
         </span>
       );
     }
@@ -336,24 +537,171 @@ export default function ScheduleImportReviewPanel({
     );
   }
 
+  /** "Combined class with Class 9 ICSE…", or "" for a class on its own. */
+  const combinedWith = (entry: ScheduleImportEntry) =>
+    (issuesByTempId.get(entry.tempId) ?? [])
+      .filter((i) => i.severity === "info")
+      .map((i) => i.message)
+      .join("\n");
+
+  const columnCount = fromSheet ? 8 : 7;
+
+  /** Which class and batches a group's rows are for, changed for all of them at once. */
+  function groupControls(rows: ScheduleImportEntry[]) {
+    const [first] = rows;
+    if (!first) return null;
+    const options = batchOptionsFor(first);
+    const selected = batchesOf(first);
+    const label = sheetLabelOf(first);
+    const unknownLabel =
+      first.batchStatus === "unknown-batch" &&
+      selected.length === 0 &&
+      (label !== "" || options.length > 0 || !first.classLevel);
+
+    return (
+      <tr>
+        <td colSpan={columnCount} className="px-3 py-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {unknownLabel && (
+              <span className="basis-full text-[12px] text-red-700">
+                <AlertTriangle className="mr-1.5 inline h-3 w-3" aria-hidden="true" />
+                {label
+                  ? `“${label}” is not one of your batches or their short names. `
+                  : "The sheet has no batch on this row. "}
+                {first.classLevel ? "Choose the batch." : "Choose the class, then the batch."}
+              </span>
+            )}
+            <span className="text-[11px] text-slate-400">Class/Batch:</span>
+            <select
+              value={first.classLevel || ""}
+              onChange={(e) => pickClass(rows, e.target.value)}
+              aria-label="Class"
+              className="px-1.5 py-0.5 rounded border border-slate-200 text-[12px]"
+            >
+              <option value="">Class…</option>
+              {classLevels.map((c) => (
+                <option key={c} value={c}>
+                  Class {c}
+                </option>
+              ))}
+            </select>
+            {/* ── Multi-select, because a class can run for SEVERAL batches
+                at once ──────────────────────────────────────────────────
+                Two batches sharing a teacher, room and slot is one combined
+                session, which the schedule policy already treats as valid. A
+                dropdown could only ever express one, so the options are
+                toggles: each click adds or removes a batch, and the current
+                selection is visible without opening anything.
+
+                EXISTING batches only. The server sends this organization's
+                list for the class; the Batch records loaded by the page are
+                the fallback. A name in neither — such as text read off the
+                photograph — is never offered. */}
+            {options.length > 0 ? (
+              <span className="inline-flex flex-wrap items-center gap-1">
+                {options.map((n) => {
+                  const on = selected.includes(n);
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() =>
+                        setGroupBatches(rows, on ? selected.filter((b) => b !== n) : [...selected, n])
+                      }
+                      className={`px-2 py-0.5 rounded-full border text-[12px] transition-colors ${
+                        on
+                          ? "bg-emerald-600 border-emerald-600 text-white"
+                          : "bg-white border-slate-200 text-slate-600 hover:border-emerald-400"
+                      }`}
+                    >
+                      {on ? "✓ " : ""}
+                      {n}
+                      {!on && first.batchSuggestions?.[0] === n ? " · likely" : ""}
+                    </button>
+                  );
+                })}
+                {selected.length > 1 && (
+                  <span className="text-[11px] text-emerald-700 font-medium">
+                    combined session · {selected.length} batches
+                  </span>
+                )}
+              </span>
+            ) : fromSheet && first.classLevel && label ? (
+              // A label that is not a batch needs an answer even here.
+              <button
+                type="button"
+                aria-pressed={first.batchStatus === "no-batches"}
+                onClick={() => setWholeClass(rows, first.batchStatus !== "no-batches")}
+                className={`px-2 py-0.5 rounded-full border text-[12px] transition-colors ${
+                  first.batchStatus === "no-batches"
+                    ? "bg-emerald-600 border-emerald-600 text-white"
+                    : "bg-white border-slate-200 text-slate-600 hover:border-emerald-400"
+                }`}
+              >
+                {first.batchStatus === "no-batches" ? "✓ " : ""}Everyone in class {first.classLevel} (it has no batches)
+              </button>
+            ) : (
+              <span className="text-[11px] text-slate-400">
+                {first.classLevel || !fromSheet ? "no batches configured for this class" : ""}
+              </span>
+            )}
+            <span className="text-[11px] text-slate-300">
+              applies to all {rows.length} rows in this group
+            </span>
+            {/* The photo's own words, shown as evidence and never as an
+                option. A sheet's are the group's heading. */}
+            {first.batchHint && !fromSheet ? (
+              <span className="text-[11px] text-slate-400">photo said &ldquo;{first.batchHint}&rdquo;</span>
+            ) : null}
+            {first.batchStatus === "needs-selection" && selected.length === 0 ? (
+              <span className="text-[11px] font-medium text-amber-700">Existing batch selection required</span>
+            ) : null}
+            {/* Only when there is genuinely nothing to pick from. The server
+                could not supply this organization's list, but the Batch
+                records the page already loaded are a valid fallback —
+                announcing "unavailable" above a populated list of batches
+                contradicts what the admin can plainly see. */}
+            {first.batchStatus === "no-org-context" && options.length === 0 ? (
+              <span className="text-[11px] text-slate-400">
+                batch list unavailable — sign in with an organization to assign
+              </span>
+            ) : null}
+          </div>
+        </td>
+      </tr>
+    );
+  }
+
   return (
     <div className="flex flex-col h-full bg-white">
       {/* Compact sticky header */}
       <div className="shrink-0 flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 border-b border-slate-200 bg-white">
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Date</span>
-          <input
-            type="date"
-            value={date}
-            onChange={(e) => onDateChange(e.target.value)}
-            className="px-2 py-1 rounded border border-slate-300 text-[13px] focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
-          />
-        </div>
+        {/* A sheet is read for the day that was chosen, so the day is not
+            changed here: the tab would be another day's. */}
+        {!fromSheet && (
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Date</span>
+            <input
+              type="date"
+              value={typedDate}
+              onChange={(e) => {
+                setTypedDate(e.target.value);
+                if (isScheduleDate(e.target.value)) onDateChange(e.target.value);
+              }}
+              className="px-2 py-1 rounded border border-slate-300 text-[13px] focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+            />
+          </div>
+        )}
         <div className="flex items-center gap-3 text-[13px]">
           <span className="font-semibold text-slate-800">{summary.total} entries</span>
           <span className="text-emerald-600">{summary.valid} valid</span>
           {summary.review > 0 && <span className="text-amber-600">{summary.review} review</span>}
-          {summary.conflict > 0 && <span className="text-red-600">{summary.conflict} conflict</span>}
+          {summary.conflict > 0 && (
+            <span className="text-red-600">
+              {summary.conflict} {fromSheet ? "to fix" : "conflict"}
+            </span>
+          )}
           {validating && <span className="text-slate-400">checking…</span>}
         </div>
       </div>
@@ -377,12 +725,24 @@ export default function ScheduleImportReviewPanel({
 
       {/* Split workspace */}
       <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-        {/* LEFT — original image */}
-        <div className="lg:w-[45%] lg:border-r border-slate-200 flex flex-col bg-slate-50 min-h-[220px] shrink-0">
+        {/* LEFT — original image, or the sheet itself */}
+        <div
+          className={`lg:w-[45%] lg:border-r border-slate-200 flex flex-col bg-slate-50 min-h-[220px] shrink-0 ${
+            // Stacked on a small screen, the sheet scrolls in its own box.
+            fromSheet ? "max-h-[38%] lg:max-h-none" : ""
+          }`}
+        >
           <div className="shrink-0 flex items-center justify-between px-3 py-1.5 border-b border-slate-200 bg-white">
-            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
-              Original upload
-            </span>
+            {sheet ? (
+              <span className="truncate text-[12px] text-slate-500" title={`${sheet.fileName}, tab "${sheet.tab}"`}>
+                <span className="font-semibold text-slate-700">{sheet.tab}</span>
+                {sheet.fileName ? ` · ${sheet.fileName}` : ""}
+              </span>
+            ) : (
+              <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+                Original upload
+              </span>
+            )}
             {/* Keeping the original is optional — the server skips it when the
                 session carries no organization, and says so in `warnings`. The
                 zoom controls have nothing to act on then, so they are hidden
@@ -426,7 +786,9 @@ export default function ScheduleImportReviewPanel({
             )}
           </div>
           <div className="flex-1 overflow-auto p-2">
-            {imageUrl ? (
+            {sheet ? (
+              <ImportedSheetGrid view={sheet.view} states={cellStates} activeRef={activeRef} onPick={showRowOf} />
+            ) : imageUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={imageUrl}
@@ -460,7 +822,7 @@ export default function ScheduleImportReviewPanel({
                     filter === f ? "bg-emerald-600 text-white" : "bg-white text-slate-600 hover:bg-slate-50"
                   }`}
                 >
-                  {f === "all" ? "All" : f === "review" ? "Needs review" : "Conflicts"}
+                  {f === "all" ? "All" : f === "review" ? "Needs review" : fromSheet ? "Must fix" : "Conflicts"}
                 </button>
               ))}
             </div>
@@ -478,7 +840,19 @@ export default function ScheduleImportReviewPanel({
             </select>
           </div>
 
-          <div className="flex-1 overflow-auto">
+          {fromSheet && (
+            <RememberNames
+              offers={offers.filter((offer) => offerStands(offer, entries))}
+              alsoIn={(offer) => rowsStillAsking(entries, offer)}
+              onRemembered={(offer) => {
+                onEntriesChange((current) => answerEverywhere(current, offer, sheet?.defaultSubjects));
+                setOffers((current) => withoutOffer(current, offer));
+              }}
+              onDismiss={(offer) => setOffers((current) => withoutOffer(current, offer))}
+            />
+          )}
+
+          <div ref={tableRef} className="flex-1 overflow-auto">
             {groups.length === 0 ? (
               <div className="text-center text-slate-500 py-12 text-sm">
                 {entries.length === 0
@@ -486,15 +860,18 @@ export default function ScheduleImportReviewPanel({
                   : "No entries match this filter."}
               </div>
             ) : (
-              <table className="w-full text-[13px] border-collapse">
+              // Fixed widths: long subjects and notes are cut short, so Status stays in view.
+              <table className="w-full min-w-[700px] table-fixed text-[13px] border-collapse">
                 <thead className="sticky top-0 bg-slate-50 z-10">
                   <tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">
-                    <th className="font-semibold px-3 py-1.5 w-[27%]">Time</th>
-                    <th className="font-semibold px-2 py-1.5 w-[27%]">Teacher</th>
-                    <th className="font-semibold px-2 py-1.5 w-[11%]">Room</th>
-                    <th className="font-semibold px-2 py-1.5 w-[17%]">Note</th>
-                    <th className="font-semibold px-2 py-1.5 w-[13%]">Status</th>
-                    <th className="w-[5%]" />
+                    {fromSheet && <th className="font-semibold pl-3 pr-1 py-1.5 w-[8%]">Cell</th>}
+                    <th className={`font-semibold px-3 py-1.5 ${fromSheet ? "w-[18%]" : "w-[21%]"}`}>Time</th>
+                    <th className="font-semibold px-2 py-1.5 w-[19%]">Teacher</th>
+                    <th className={`font-semibold px-2 py-1.5 ${fromSheet ? "w-[13%]" : "w-[14%]"}`}>Room</th>
+                    <th className={`font-semibold px-2 py-1.5 ${fromSheet ? "w-[15%]" : "w-[16%]"}`}>Subject</th>
+                    <th className={`font-semibold px-2 py-1.5 ${fromSheet ? "w-[8%]" : "w-[10%]"}`}>Note</th>
+                    <th className="font-semibold px-2 py-1.5 w-[15%]">Status</th>
+                    <th className={fromSheet ? "w-[4%]" : "w-[5%]"} />
                   </tr>
                 </thead>
                 <tbody>
@@ -503,7 +880,7 @@ export default function ScheduleImportReviewPanel({
                     return (
                       <Fragment key={key}>
                         <tr className="bg-slate-100/70">
-                          <td colSpan={6} className="px-2 py-1">
+                          <td colSpan={columnCount} className="px-2 py-1">
                             <button
                               type="button"
                               onClick={() => toggleGroup(key)}
@@ -515,31 +892,66 @@ export default function ScheduleImportReviewPanel({
                                 <ChevronDown className="w-3.5 h-3.5" />
                               )}
                               {group.label}
+                              {fromSheet && batchesOf(group.rows[0]).length > 0 && sheetLabelOf(group.rows[0]) && (
+                                <span className="font-normal text-slate-500">
+                                  → Class {group.rows[0].classLevel} {batchesOf(group.rows[0]).join(" + ")}
+                                </span>
+                              )}
                               <span className="ml-1 font-normal text-slate-400">
                                 ({group.rows.length})
                               </span>
                             </button>
                           </td>
                         </tr>
+                        {/* On a sheet the batch comes first: a label nobody
+                            knows is settled once, for all its rows. */}
+                        {!isCollapsed && fromSheet && groupControls(group.rows)}
                         {!isCollapsed &&
                           group.rows.map((entry) => {
                             const isEditing = (f: string) =>
                               editing?.tempId === entry.tempId && editing.field === f;
                             const status = statusOf(entry);
+                            const ref = cellRef(entry.sourceCell);
+                            const rowIssues = issuesByTempId.get(entry.tempId) ?? [];
+                            const hasFixes = fromSheet && fixesNeeded(entry, rowIssues);
+                            const tint =
+                              ref && ref === activeRef
+                                ? "bg-sky-50"
+                                : status === "conflict"
+                                  ? "bg-red-50/40"
+                                  : status === "review"
+                                    ? "bg-amber-50/30"
+                                    : "";
 
                             return (
+                              <Fragment key={entry.tempId}>
                               <tr
-                                key={entry.tempId}
-                                className={`border-b border-slate-100 hover:bg-slate-50/70 ${
-                                  status === "conflict"
-                                    ? "bg-red-50/40"
-                                    : status === "review"
-                                      ? "bg-amber-50/30"
-                                      : ""
-                                }`}
+                                data-cell={ref || undefined}
+                                onClick={fromSheet ? () => setActiveRef(ref) : undefined}
+                                className={`${hasFixes ? "" : "border-b border-slate-100"} hover:bg-slate-50/70 ${tint}`}
                               >
+                                {/* Where the sheet says it */}
+                                {fromSheet && (
+                                  <td className="pl-3 pr-1 py-1 align-middle">
+                                    {ref ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveRef(ref)}
+                                        className="rounded px-1 text-[11px] text-slate-500 hover:bg-sky-100 hover:text-sky-800"
+                                        title={`Cell ${ref}: “${entry.source?.rawText ?? ""}”`}
+                                      >
+                                        {ref}
+                                      </button>
+                                    ) : (
+                                      <span className="px-1 text-[11px] text-slate-300" title="Added here">
+                                        new
+                                      </span>
+                                    )}
+                                  </td>
+                                )}
+
                                 {/* Time */}
-                                <td className="px-3 py-1 align-middle">
+                                <td className={`${fromSheet ? "px-1" : "px-3"} py-1 align-middle`}>
                                   {isEditing("time") ? (
                                     <div className="space-y-1">
                                       <div className="flex items-center gap-1">
@@ -591,8 +1003,11 @@ export default function ScheduleImportReviewPanel({
                                       type="button"
                                       onClick={() => setEditing({ tempId: entry.tempId, field: "time" })}
                                       className={cellBtn}
+                                      title={`${to12h(entry.startTimeSlot)} – ${to12h(entry.endTimeSlot)}`}
                                     >
-                                      {to12h(entry.startTimeSlot)} – {to12h(entry.endTimeSlot)}
+                                      {fromSheet
+                                        ? timeRange(entry.startTimeSlot, entry.endTimeSlot)
+                                        : `${to12h(entry.startTimeSlot)} – ${to12h(entry.endTimeSlot)}`}
                                     </button>
                                   )}
                                 </td>
@@ -600,33 +1015,50 @@ export default function ScheduleImportReviewPanel({
                                 {/* Teacher */}
                                 <td className="px-2 py-1 align-middle">
                                   {isEditing("teacher") ? (
-                                    <select
-                                      autoFocus
-                                      value={entry.teacherId}
-                                      onChange={(e) => {
-                                        const t = teachers.find((x) => x.id === e.target.value);
-                                        updateEntry(entry.tempId, {
-                                          teacherId: e.target.value,
-                                          teacherName: t?.name || entry.teacherName,
-                                        });
+                                    // Closes when focus leaves the whole group, not one of its controls.
+                                    <div
+                                      className="space-y-1"
+                                      onBlur={(e) => {
+                                        if (!e.currentTarget.contains(e.relatedTarget)) setEditing(null);
                                       }}
-                                      onBlur={() => setEditing(null)}
-                                      className={inputCls}
                                     >
-                                      <option value="">TBA / not listed</option>
-                                      {teachers.map((t) => (
-                                        <option key={t.id} value={t.id}>
-                                          {t.name}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      <select
+                                        autoFocus
+                                        value={entry.teacherId}
+                                        onChange={(e) => pickMainTeacher(entry, e.target.value)}
+                                        className={inputCls}
+                                      >
+                                        <option value="">TBA / not listed</option>
+                                        {teachers.map((t) => (
+                                          <option key={t.id} value={t.id}>
+                                            {t.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <CoTeacherPicker
+                                        coTeachers={entry.coTeachers ?? []}
+                                        mainTeacherId={entry.teacherId}
+                                        teachers={teachers}
+                                        onChange={(coTeachers) =>
+                                          updateEntry(entry.tempId, chooseTeachers(entry, { coTeachers }))
+                                        }
+                                      />
+                                    </div>
                                   ) : (
                                     <button
                                       type="button"
                                       onClick={() => setEditing({ tempId: entry.tempId, field: "teacher" })}
-                                      className={`${cellBtn} ${entry.teacherId ? "" : "text-amber-700"}`}
+                                      // A test needs nobody to teach it.
+                                      className={`${cellBtn} ${
+                                        entry.teacherId
+                                          ? ""
+                                          : fromSheet && entry.type === "exam" && !teachersLabel(entry)
+                                            ? "text-slate-400"
+                                            : "text-amber-700"
+                                      }`}
+                                      title={teachersLabel(entry) || undefined}
                                     >
-                                      {entry.teacherName || "TBA"}
+                                      {teachersLabel(entry) || (fromSheet && entry.type === "exam" ? "—" : "TBA")}
                                     </button>
                                   )}
                                 </td>
@@ -636,16 +1068,17 @@ export default function ScheduleImportReviewPanel({
                                   {isEditing("room") ? (
                                     <select
                                       autoFocus
-                                      value={entry.roomNumber ?? ""}
-                                      onChange={(e) =>
-                                        updateEntry(entry.tempId, {
-                                          roomNumber: e.target.value ? Number(e.target.value) : null,
-                                        })
-                                      }
+                                      value={entry.roomNumber ?? (entry.roomText ? "unlisted" : "")}
+                                      onChange={(e) => pickRoom(entry, e.target.value ? Number(e.target.value) : null)}
                                       onBlur={() => setEditing(null)}
                                       className={inputCls}
                                     >
-                                      <option value="">—</option>
+                                      {entry.roomNumber === null && entry.roomText && (
+                                        <option value="unlisted" disabled>
+                                          {missingRoomLabel(entry)}
+                                        </option>
+                                      )}
+                                      <option value="">No room</option>
                                       {roomChoices.map((room) => (
                                         <option key={room.number} value={room.number}>
                                           {room.name}
@@ -657,8 +1090,59 @@ export default function ScheduleImportReviewPanel({
                                       type="button"
                                       onClick={() => setEditing({ tempId: entry.tempId, field: "room" })}
                                       className={`${cellBtn} ${entry.roomNumber === null ? "text-amber-700" : ""}`}
+                                      title={entry.roomNumber === null ? missingRoomLabel(entry) : undefined}
                                     >
-                                      {entry.roomNumber === null ? "—" : roomName(scheduleRooms, entry.roomNumber)}
+                                      {entry.roomNumber === null
+                                        ? missingRoomLabel(entry)
+                                        : roomName(scheduleRooms, entry.roomNumber)}
+                                    </button>
+                                  )}
+                                </td>
+
+                                {/* Subject, and whether it is a test */}
+                                <td className="px-2 py-1 align-middle">
+                                  {isEditing("subject") ? (
+                                    <div
+                                      className="space-y-1"
+                                      onBlur={(e) => {
+                                        if (!e.currentTarget.contains(e.relatedTarget)) setEditing(null);
+                                      }}
+                                    >
+                                      <input
+                                        autoFocus
+                                        type="text"
+                                        value={entry.subject}
+                                        // Typed text is no longer the subject the sheet named.
+                                        onChange={(e) =>
+                                          updateEntry(entry.tempId, { subject: e.target.value, subjectId: undefined })
+                                        }
+                                        className={inputCls}
+                                        aria-label="Subject"
+                                      />
+                                      <label className="flex items-center gap-1 text-[11px] text-slate-600">
+                                        <input
+                                          type="checkbox"
+                                          checked={entry.type === "exam"}
+                                          onChange={(e) =>
+                                            updateEntry(entry.tempId, { type: e.target.checked ? "exam" : "class" })
+                                          }
+                                        />
+                                        This is a test
+                                      </label>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditing({ tempId: entry.tempId, field: "subject" })}
+                                      className={cellBtn}
+                                      title={entry.subject || undefined}
+                                    >
+                                      {entry.type === "exam" && (
+                                        <span className="mr-1 rounded bg-violet-100 px-1 py-px text-[9px] font-bold uppercase text-violet-700">
+                                          Test
+                                        </span>
+                                      )}
+                                      {entry.subject || "—"}
                                     </button>
                                   )}
                                 </td>
@@ -679,6 +1163,7 @@ export default function ScheduleImportReviewPanel({
                                       type="button"
                                       onClick={() => setEditing({ tempId: entry.tempId, field: "note" })}
                                       className={`${cellBtn} text-slate-500`}
+                                      title={entry.note || undefined}
                                     >
                                       {entry.note || "—"}
                                     </button>
@@ -688,6 +1173,14 @@ export default function ScheduleImportReviewPanel({
                                 {/* Status */}
                                 <td className="px-2 py-1 align-middle">
                                   <StatusBadge entry={entry} />
+                                  {combinedWith(entry) && (
+                                    <span
+                                      title={combinedWith(entry)}
+                                      className="ml-1 inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 cursor-help"
+                                    >
+                                      Combined
+                                    </span>
+                                  )}
                                 </td>
 
                                 {/* Delete */}
@@ -702,134 +1195,25 @@ export default function ScheduleImportReviewPanel({
                                   </button>
                                 </td>
                               </tr>
+                              {hasFixes && (
+                                <tr className={`border-b border-slate-100 ${tint}`}>
+                                  <td colSpan={columnCount} className="pb-1.5 pl-4 pr-3">
+                                    <SheetRowFixes
+                                      row={entry}
+                                      issues={rowIssues}
+                                      teachers={teachers}
+                                      rooms={roomChoices}
+                                      onTeacher={(printed, teacher) => pickUnknownTeacher(entry, printed, teacher)}
+                                      onRoom={(roomNumber) => pickRoom(entry, roomNumber)}
+                                      onUnread={(as) => updateEntry(entry.tempId, settleUnreadText(entry, as))}
+                                    />
+                                  </td>
+                                </tr>
+                              )}
+                              </Fragment>
                             );
                           })}
-                        {!isCollapsed && (
-                          <tr>
-                            <td colSpan={6} className="px-3 py-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-[11px] text-slate-400">Class/Batch:</span>
-                                <select
-                                  value={group.rows[0]?.classLevel || ""}
-                                  onChange={(e) => {
-                                    const v = e.target.value;
-                                    group.rows.forEach((r) =>
-                                      updateEntry(r.tempId, {
-                                        classLevel: v,
-                                        batch: "",
-                                        batches: [],
-                                      })
-                                    );
-                                  }}
-                                  className="px-1.5 py-0.5 rounded border border-slate-200 text-[12px]"
-                                >
-                                  <option value="">Class…</option>
-                                  {classLevels.map((c) => (
-                                    <option key={c} value={c}>
-                                      Class {c}
-                                    </option>
-                                  ))}
-                                </select>
-                                {/* ── Multi-select, because a class can run for
-                                    SEVERAL batches at once ────────────────────
-                                    Two batches sharing a teacher, room and slot
-                                    is one combined session, which the schedule
-                                    policy already treats as valid. A dropdown
-                                    could only ever express one, so the options
-                                    are toggles: each click adds or removes a
-                                    batch, and the current selection is visible
-                                    without opening anything.
-
-                                    EXISTING batches only. The server sends this
-                                    organization's list for the class; the Batch
-                                    records loaded by the page are the fallback.
-                                    A name in neither — such as text read off the
-                                    photograph — is never offered. */}
-                                {(() => {
-                                  const first = group.rows[0];
-                                  if (!first) return null;
-                                  const opts = batchOptionsFor(first);
-                                  const selected = batchesOf(first);
-                                  if (!opts.length) {
-                                    return (
-                                      <span className="text-[11px] text-slate-400">
-                                        no batches configured for this class
-                                      </span>
-                                    );
-                                  }
-                                  return (
-                                    <span className="inline-flex flex-wrap items-center gap-1">
-                                      {opts.map((n) => {
-                                        const on = selected.includes(n);
-                                        return (
-                                          <button
-                                            key={n}
-                                            type="button"
-                                            aria-pressed={on}
-                                            onClick={() =>
-                                              setGroupBatches(
-                                                group.rows,
-                                                on
-                                                  ? selected.filter((b) => b !== n)
-                                                  : [...selected, n]
-                                              )
-                                            }
-                                            className={`px-2 py-0.5 rounded-full border text-[12px] transition-colors ${
-                                              on
-                                                ? "bg-emerald-600 border-emerald-600 text-white"
-                                                : "bg-white border-slate-200 text-slate-600 hover:border-emerald-400"
-                                            }`}
-                                          >
-                                            {on ? "✓ " : ""}
-                                            {n}
-                                            {!on && first.batchSuggestions?.[0] === n
-                                              ? " · likely"
-                                              : ""}
-                                          </button>
-                                        );
-                                      })}
-                                      {selected.length > 1 && (
-                                        <span className="text-[11px] text-emerald-700 font-medium">
-                                          combined session · {selected.length} batches
-                                        </span>
-                                      )}
-                                    </span>
-                                  );
-                                })()}
-                                <span className="text-[11px] text-slate-300">
-                                  applies to all {group.rows.length} rows in this group
-                                </span>
-                                {/* The photo's own words, shown as evidence and
-                                    never as an option. */}
-                                {group.rows[0]?.batchHint ? (
-                                  <span className="text-[11px] text-slate-400">
-                                    photo said &ldquo;{group.rows[0].batchHint}&rdquo;
-                                  </span>
-                                ) : null}
-                                {group.rows[0]?.batchStatus === "needs-selection" &&
-                                batchesOf(group.rows[0]).length === 0 ? (
-                                  <span className="text-[11px] font-medium text-amber-700">
-                                    Existing batch selection required
-                                  </span>
-                                ) : null}
-                                {/* Only when there is genuinely nothing to pick
-                                    from. The server could not supply this
-                                    organization's list, but the Batch records
-                                    the page already loaded are a valid
-                                    fallback — announcing "unavailable" above a
-                                    populated list of batches contradicts what
-                                    the admin can plainly see. */}
-                                {group.rows[0]?.batchStatus === "no-org-context" &&
-                                group.rows[0] &&
-                                batchOptionsFor(group.rows[0]).length === 0 ? (
-                                  <span className="text-[11px] text-slate-400">
-                                    batch list unavailable — sign in with an organization to assign
-                                  </span>
-                                ) : null}
-                              </div>
-                            </td>
-                          </tr>
-                        )}
+                        {!isCollapsed && !fromSheet && groupControls(group.rows)}
                       </Fragment>
                     );
                   })}
@@ -841,7 +1225,7 @@ export default function ScheduleImportReviewPanel({
           <div className="shrink-0 border-t border-slate-200 px-3 py-1.5">
             <button
               type="button"
-              onClick={() => onEntriesChange([...entries, newBlankEntry(classLevels[0] || "")])}
+              onClick={() => onEntriesChange((current) => [...current, newBlankEntry(classLevels[0] || "")])}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed border-emerald-300 text-emerald-700 text-[12px] font-medium hover:bg-emerald-50"
             >
               <Plus className="w-3.5 h-3.5" />

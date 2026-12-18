@@ -1,20 +1,42 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { apiFetch } from "@/lib/api";
 import dynamic from "next/dynamic";
 import { CalendarIcon, ClockIcon } from "lucide-react";
 
 import AdminTimeSlotsConfig from "@/components/admin/app-management/AdminTimeSlotsConfig";
+import CoTeacherPicker from "@/components/admin/app-management/CoTeacherPicker";
 import ManageRoomsConfig from "@/components/admin/app-management/ManageRoomsConfig";
+import TeacherNamesConfig from "@/components/admin/app-management/TeacherNamesConfig";
 import RoomOccupancyView from "@/components/admin/app-management/RoomOccupancyView";
+import { daySourceLabel, readDay, type DayInfo } from "@/lib/schedule/dayView";
+import ScheduleDayBar from "@/components/admin/app-management/ScheduleDayBar";
 import ScheduleImportFlow from "@/components/admin/app-management/ScheduleImportFlow";
+import ScheduleVersionsPanel from "@/components/admin/app-management/ScheduleVersionsPanel";
 import { toast } from "sonner";
-import { useClassLevels, useClassValues } from "@/lib/tenant/context";
+import { useClassLevels, useClassValues, useTenant } from "@/lib/tenant/context";
 import { bookableRooms, roomName, useScheduleRooms } from "@/lib/schedule/rooms";
 import { useBrand } from "@/lib/useBrand";
+import { addDays, dateKeyOf, formatDateKey, todayKey, weekdayOf } from "@/lib/istDate";
+import {
+  clearDayQuestion,
+  confirmationsOf,
+  confirmQuestion,
+  dayPath,
+  readDayStatus,
+  refusalCode,
+  unpublishedSentence,
+  unpublishQuestion,
+  type DayPublished,
+  type DayStatus,
+} from "@/lib/schedule/scheduleDays";
+import { schedulePayload } from "@/lib/schedule/schedulePayload";
+import { coTeachersWithout, teacherNames as namesOfTeachers, teachersLabel, type CoTeacher } from "@/lib/schedule/teachers";
+import { extraSlots, readTimeSlots, timeSlotsPath, type TimeSlot, type TimeSlotView } from "@/lib/schedule/timeSlots";
+import { canEditTimetable } from "@/lib/schedule/timetableAccess";
 
 // Dynamically import AdminBatchManagement to avoid SSR issues
 const AdminBatchManagement = dynamic(
@@ -34,14 +56,19 @@ interface Schedule {
   startTimeSlot: string;
   endTimeSlot: string;
   date?: string;
+  /** IST day of a dated (custom) class, "YYYY-MM-DD" (from the API). */
+  dateKey?: string;
   subject: string;
   classLevel: string;
   batch: string;
   batches?: string[];
   batchLabel?: string;
-  roomNumber: number;
+  /** Null when the class has no room. */
+  roomNumber?: number | null;
   teacherName?: string;
   teacherId?: string;
+  coTeachers?: CoTeacher[];
+  notes?: string;
   students?: string[];
 }
 
@@ -69,14 +96,6 @@ interface Student {
   source?: "firebase" | "mongodb";
 }
 
-interface TimeSlot {
-  start: string;
-  end: string;
-  label: string;
-}
-
-type TimeSlotView = "morning" | "morning2" | "evening" | "all";
-
 const DAYS = [
   "Sunday",
   "Monday",
@@ -97,30 +116,8 @@ interface LeaveRecord {
 
 const FALLBACK_CLASS_LEVELS = ["7", "8", "9", "10", "11", "12"];
 
-const DEFAULT_MORNING_TIME_SLOTS: TimeSlot[] = [
-  { start: "10:30", end: "11:30", label: "10:30 AM - 11:30 AM" },
-  { start: "11:30", end: "12:30", label: "11:30 AM - 12:30 PM" },
-  { start: "12:30", end: "13:30", label: "12:30 PM - 1:30 PM" },
-  { start: "13:30", end: "14:30", label: "1:30 PM - 2:30 PM" },
-  { start: "14:30", end: "15:30", label: "2:30 PM - 3:30 PM" },
-];
-
-const DEFAULT_MORNING2_TIME_SLOTS: TimeSlot[] = [
-  { start: "09:00", end: "10:00", label: "9:00 AM - 10:00 AM" },
-  { start: "10:00", end: "11:00", label: "10:00 AM - 11:00 AM" },
-  { start: "11:00", end: "12:00", label: "11:00 AM - 12:00 PM" },
-  { start: "12:00", end: "13:00", label: "12:00 PM - 1:00 PM" },
-];
-
-const DEFAULT_EVENING_TIME_SLOTS: TimeSlot[] = [
-  { start: "15:30", end: "16:30", label: "3:30 PM - 4:30 PM" },
-  { start: "16:30", end: "17:30", label: "4:30 PM - 5:30 PM" },
-  { start: "17:30", end: "18:30", label: "5:30 PM - 6:30 PM" },
-  { start: "18:30", end: "19:30", label: "6:30 PM - 7:30 PM" },
-  { start: "19:30", end: "20:30", label: "7:30 PM - 8:30 PM" },
-  { start: "20:30", end: "21:30", label: "8:30 PM - 9:30 PM" },
-  { start: "21:30", end: "22:30", label: "9:30 PM - 10:30 PM" },
-];
+// Time slots: from GET /schedule/timeslots (lib/schedule/timeSlots.ts), the
+// institute's saved slots or the backend's defaults. No copy is kept here.
 
 function parseHHMMToMinutes(hhmm: string): number {
   const [h, m] = hhmm.split(":").map((v) => Number(v));
@@ -187,36 +184,7 @@ function mergeTimeSlotCollections(
   );
 }
 
-function generateTimeSlots(options: {
-  start: string;
-  end: string;
-  stepMinutes: number;
-  durationMinutes: number;
-}): TimeSlot[] {
-  const startMin = parseHHMMToMinutes(options.start);
-  const endMin = parseHHMMToMinutes(options.end);
-
-  // If end <= start, treat end as end-of-day boundary
-  const endBoundary = endMin > startMin ? endMin : 24 * 60;
-
-  const slots: TimeSlot[] = [];
-  for (let t = startMin; t + options.durationMinutes <= endBoundary; t += options.stepMinutes) {
-    const start = minutesToHHMM(t);
-    const end = minutesToHHMM(t + options.durationMinutes);
-    slots.push({
-      start,
-      end,
-      label: `${to12HourLabel(start)} - ${to12HourLabel(end)}`,
-    });
-  }
-  return slots;
-}
-
 function getScheduleBatches(schedule: Partial<Schedule>): string[] {
-  if (schedule.classLevel?.trim() === "7") {
-    return [];
-  }
-
   const multiple = Array.isArray(schedule.batches)
     ? schedule.batches.map((batch) => batch?.trim()).filter(Boolean) as string[]
     : [];
@@ -237,6 +205,33 @@ function getBatchDisplayLabel(schedule: Partial<Schedule>): string {
   return batches.length > 0 ? batches.join(", ") : "No batch";
 }
 
+const TestBadge = () => (
+  <span className="ml-1 rounded bg-violet-100 px-1 py-px align-middle text-[9px] font-bold uppercase text-violet-700">Test</span>
+);
+
+/** The first line of a class in an exported sheet: "Test: Biology". */
+const exportTitle = (s: Pick<Schedule, "type" | "subject">) => (s.type === "exam" ? `Test: ${s.subject}` : s.subject);
+
+/** A class's own hours, when its column does not say them. */
+const OwnTime = ({ time }: { time: string }) =>
+  time ? <p className="text-[10px] font-medium text-slate-700">{time}</p> : null;
+
+/** "Extra Class" and the like, under a class in the grids. */
+const CellNotes = ({ notes }: { notes?: string }) =>
+  notes ? (
+    <p className="mt-0.5 truncate text-[10px] text-sky-700" title={notes}>
+      {notes}
+    </p>
+  ) : null;
+
+const HiddenClasses = ({ count }: { count: number }) =>
+  count ? (
+    <p className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-sky-800">
+      <strong>{count}</strong> class{count === 1 ? " is" : "es are"} outside the time slots shown. Choose{" "}
+      <strong>All Slots</strong> in Time Slots above to include {count === 1 ? "it" : "them"}.
+    </p>
+  ) : null;
+
 export default function ScheduleManagement() {
   const CLASS_LEVELS = useClassValues(FALLBACK_CLASS_LEVELS);
   // ── Rooms ─────────────────────────────────────────────────────────────────
@@ -248,6 +243,11 @@ export default function ScheduleManagement() {
   const [roomsVersion, setRoomsVersion] = useState(0);
   const defaultRoomNumber = scheduleRooms.find((room) => room.active)?.number ?? 1;
   const CLASS_LEVEL_DEFS = useClassLevels([]);
+  // Add, edit, delete, Clear Day, Upload and the slot/room settings need the
+  // API's own two permissions (lib/schedule/timetableAccess.ts). Anyone else
+  // who reaches this page sees the timetable only.
+  const tenant = useTenant();
+  const canEditClasses = canEditTimetable(tenant.context?.permissions);
 
   // ── The institute printed on exported spreadsheets ───────────────────────
   // An exported duty chart or timetable leaves the building — it is printed and
@@ -290,7 +290,17 @@ export default function ScheduleManagement() {
   const [timeSlotView, setTimeSlotView] = useState<TimeSlotView>("evening");
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isImportOpen, setIsImportOpen] = useState(false);
+  // The import screen, while it is open: the date it starts from, and whether
+  // it goes on with that date's draft.
+  const [importing, setImporting] = useState<{ dateKey: string; openDraft: boolean } | null>(null);
+  const [versionsOf, setVersionsOf] = useState<string | null>(null);
+  // Whether the date on the Custom tab is published or being drafted, and how
+  // many classes it has. Kept with its date: an answer for another is not shown.
+  const [dayStatus, setDayStatus] = useState<
+    { dateKey: string; day: DayStatus | null; failed: boolean; classes: number } | null
+  >(null);
+  // What the Daily View's classes come from: a published day, or the weekly timetable.
+  const [viewedDay, setViewedDay] = useState<DayInfo | null>(null);
   const [editingSchedule, setEditingSchedule] = useState<Schedule | null>(null);
   const [teachersOnLeave, setTeachersOnLeave] = useState<string[]>([]); // Teacher IDs on approved leave
   const [allowCustomRegularTime, setAllowCustomRegularTime] = useState(false);
@@ -301,7 +311,9 @@ export default function ScheduleManagement() {
   const [filterClass, setFilterClass] = useState("11");
   const [filterBatch, setFilterBatch] = useState("");
   const [filterDay] = useState(1); // Monday default (setter unused)
-  const [customWeekStart, setCustomWeekStart] = useState(new Date());
+  // The day shown by the daily views, as an IST date ("YYYY-MM-DD"): the
+  // institute's day, whatever the browser's timezone.
+  const [customDateKey, setCustomDateKey] = useState<string>(() => todayKey());
 
   // Form state
   const [formData, setFormData] = useState({
@@ -316,8 +328,10 @@ export default function ScheduleManagement() {
     classLevel: "11",
     batch: "",
     batches: [] as string[],
-    roomNumber: 1,
+    roomNumber: 1 as number | null,
     teacherId: "",
+    coTeachers: [] as CoTeacher[],
+    notes: "",
     selectedStudents: [] as string[],
   });
 
@@ -352,13 +366,9 @@ export default function ScheduleManagement() {
     if (isModalOpen && formData.date) {
       fetchTeachersOnLeave(formData.date);
     } else if (isModalOpen && formData.scheduleType === "regular" && formData.dayOfWeek) {
-      // For regular schedule, check the upcoming occurrence of this day
-      const today = new Date();
-      const currentDayOfWeek = today.getDay();
-      const daysToAdd = formData.dayOfWeek - currentDayOfWeek;
-      const targetDate = new Date(today);
-      targetDate.setDate(today.getDate() + daysToAdd);
-      fetchTeachersOnLeave(targetDate.toISOString().split("T")[0]);
+      // For regular schedule, check this week's occurrence of this day (IST)
+      const today = todayKey();
+      fetchTeachersOnLeave(addDays(today, formData.dayOfWeek - weekdayOf(today)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formData.date, formData.dayOfWeek, isModalOpen]);
@@ -386,9 +396,26 @@ export default function ScheduleManagement() {
   }, [dynamicTimeSlots, timeSlots, timeSlotView, activeTab, timetableGrid]);
 
   const visibleTimeSlots = useMemo(
-    () => mergeTimeSlotCollections(timeSlots, filteredDynamicTimeSlots),
+    () => mergeTimeSlotCollections(timeSlots, extraSlots(timeSlots, filteredDynamicTimeSlots)),
     [timeSlots, filteredDynamicTimeSlots]
   );
+
+  // Start times of the day's classes (Custom and Daily tabs). Those at no column
+  // on screen are counted: the Evening view hides the morning block, and the
+  // grid alone would not say so.
+  const [dayStarts, setDayStarts] = useState<string[]>([]);
+  const hiddenClasses = useMemo(() => {
+    const shown = new Set(visibleTimeSlots.map((slot) => slot.start));
+    return dayStarts.filter((start) => !shown.has(start)).length;
+  }, [dayStarts, visibleTimeSlots]);
+
+  /** The class's own time, when it does not end with its column: "5:30 PM - 7:30 PM". */
+  const ownTime = (s: Pick<Schedule, "startTimeSlot" | "endTimeSlot">) => {
+    const column = visibleTimeSlots.find((slot) => slot.start === s.startTimeSlot);
+    return column && s.endTimeSlot && column.end !== s.endTimeSlot
+      ? buildTimeSlot(s.startTimeSlot, s.endTimeSlot).label
+      : "";
+  };
 
   const getDefaultEndTime = (start: string) => {
     const matchingSlot = visibleTimeSlots.find((slot) => slot.start === start);
@@ -414,35 +441,6 @@ export default function ScheduleManagement() {
         source: 'mongodb'
       })));
 
-      if (timeSlotView === 'morning') {
-        setTimeSlots(DEFAULT_MORNING_TIME_SLOTS);
-      } else if (timeSlotView === 'morning2') {
-        setTimeSlots(DEFAULT_MORNING2_TIME_SLOTS);
-      } else if (timeSlotView === 'all') {
-        setTimeSlots(
-          generateTimeSlots({
-            start: '00:00',
-            end: '24:00',
-            stepMinutes: 30,
-            durationMinutes: 60,
-          })
-        );
-      } else {
-        try {
-          const serverSlots = await apiFetch('/schedule/timeslots');
-          if (
-            Array.isArray(serverSlots) &&
-            serverSlots.every((s) => typeof s?.start === 'string' && typeof s?.end === 'string')
-          ) {
-            setTimeSlots(serverSlots as TimeSlot[]);
-          } else {
-            setTimeSlots(DEFAULT_EVENING_TIME_SLOTS);
-          }
-        } catch {
-          setTimeSlots(DEFAULT_EVENING_TIME_SLOTS);
-        }
-      }
-
       const defaultBatch = normalizedBatches.find((batch) => batch.classLevels.includes(filterClass))?.name || "";
       setFilterBatch(defaultBatch);
     } catch (error) {
@@ -457,39 +455,25 @@ export default function ScheduleManagement() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Initial load only
 
-  useEffect(() => {
-    const applyTimeSlotView = async () => {
-      try {
-        let url = '/schedule/timeslots';
-        if (timeSlotView === 'morning') url = '/schedule/timeslots?view=morning';
-        else if (timeSlotView === 'morning2') url = '/schedule/timeslots?view=morning2';
-        else if (timeSlotView === 'all') url = '/schedule/timeslots?view=all';
-        
-        const serverSlots = await apiFetch(url);
-        if (Array.isArray(serverSlots) && serverSlots.every((s) => typeof s?.start === 'string' && typeof s?.end === 'string')) {
-          setTimeSlots(serverSlots as TimeSlot[]);
-        } else {
-          const fallbackSlots =
-            timeSlotView === 'morning'
-              ? DEFAULT_MORNING_TIME_SLOTS
-              : timeSlotView === 'morning2'
-                ? DEFAULT_MORNING2_TIME_SLOTS
-                : DEFAULT_EVENING_TIME_SLOTS;
-          setTimeSlots(fallbackSlots);
-        }
-      } catch {
-        const fallbackSlots =
-          timeSlotView === 'morning'
-            ? DEFAULT_MORNING_TIME_SLOTS
-            : timeSlotView === 'morning2'
-              ? DEFAULT_MORNING2_TIME_SLOTS
-              : DEFAULT_EVENING_TIME_SLOTS;
-        setTimeSlots(fallbackSlots);
-      }
-    };
+  // The selected view's slots, from the API. An answer for a view that is no
+  // longer selected (a quick switch) is ignored. On failure the slots shown
+  // stay as they were.
+  const slotRequest = useRef(0);
+  const loadTimeSlots = useCallback(async (view: TimeSlotView) => {
+    const request = ++slotRequest.current;
+    try {
+      const slots = readTimeSlots(await apiFetch(timeSlotsPath(view)));
+      if (request !== slotRequest.current) return;
+      if (slots) setTimeSlots(slots);
+      else toast.error("Could not read the time slots.");
+    } catch {
+      if (request === slotRequest.current) toast.error("Could not load the time slots.");
+    }
+  }, []);
 
-    applyTimeSlotView();
-  }, [timeSlotView]);
+  useEffect(() => {
+    loadTimeSlots(timeSlotView);
+  }, [timeSlotView, loadTimeSlots]);
 
   useEffect(() => {
     if (!isModalOpen) return;
@@ -521,12 +505,12 @@ export default function ScheduleManagement() {
       loadTimetable();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, filterClass, filterBatch, filterDay, customWeekStart]);
+  }, [activeTab, filterClass, filterBatch, filterDay, customDateKey]);
 
   /**
-   * @param dateOverride Load this date instead of `customWeekStart`.
+   * @param dateOverride Load this date instead of `customDateKey`.
    *
-   * `setCustomWeekStart(...)` does not take effect until the next render, so a
+   * `setCustomDateKey(...)` does not take effect until the next render, so a
    * caller that sets the date and immediately refreshes — which is exactly what
    * finishing an import does — would otherwise re-fetch the date being left
    * behind, and the newly imported day would never appear.
@@ -569,13 +553,24 @@ export default function ScheduleManagement() {
           )
         );
       } else if (activeTab === "custom") {
-        const dateStr = dateOverride || customWeekStart.toISOString().split('T')[0];
-        const schedules = await apiFetch(`/schedule?scheduleType=custom&startDate=${dateStr}&endDate=${dateStr}`);
+        const dateStr = dateOverride || customDateKey;
+        const [schedules, status] = await Promise.all([
+          apiFetch(`/schedule?scheduleType=custom&startDate=${dateStr}&endDate=${dateStr}`),
+          // Drafts are for those who can publish them; the API refuses others.
+          canEditClasses
+            ? readDayStatus(dateStr, apiFetch).then(
+                (day) => ({ dateKey: dateStr, day, failed: false }),
+                () => ({ dateKey: dateStr, day: null, failed: true })
+              )
+            : null,
+        ]);
+        setDayStatus(status && { ...status, classes: Array.isArray(schedules) ? schedules.length : 0 });
         
         const grid: Record<string, Record<string, Record<string, Schedule>>> = {};
         if (Array.isArray(schedules)) {
           schedules.forEach((s: Schedule) => {
-             if (s.date && s.date.startsWith(dateStr)) {
+             // The row's IST day: `dateKey`, or the IST day its `date` falls on.
+             if ((s.dateKey || dateKeyOf(s.date)) === dateStr) {
                 const scheduleBatches = getScheduleBatches(s);
                 const targetBatches = scheduleBatches.length > 0 ? scheduleBatches : [""];
                 if (!grid[s.classLevel]) grid[s.classLevel] = {};
@@ -590,13 +585,17 @@ export default function ScheduleManagement() {
             .filter((s) => s.startTimeSlot && s.endTimeSlot)
             .map((s) => buildTimeSlot(s.startTimeSlot, s.endTimeSlot));
           setDynamicTimeSlots(mergeTimeSlotCollections(customSlots));
+          setDayStarts(customSlots.map((slot) => slot.start));
         } else {
           setDynamicTimeSlots([]);
+          setDayStarts([]);
         }
         setTimetableGrid(grid);
       } else if (activeTab === "daily_view") {
-        const dateStr = dateOverride || customWeekStart.toISOString().split('T')[0];
-        const schedules = await apiFetch(`/schedule/institute-view?date=${dateStr}`);
+        const dateStr = dateOverride || customDateKey;
+        const answer = readDay(await apiFetch(`/schedule/institute-view?with=day&date=${dateStr}`));
+        const schedules = answer.classes as unknown as Schedule[];
+        setViewedDay(answer.day);
         
         const grid: Record<string, Record<string, Record<string, Schedule>>> = {};
         if (Array.isArray(schedules)) {
@@ -612,12 +611,14 @@ export default function ScheduleManagement() {
              });
           });
 
-          const dailySlots = (schedules as Schedule[])
+          const dailySlots = schedules
             .filter((s) => s.startTimeSlot && s.endTimeSlot)
             .map((s) => buildTimeSlot(s.startTimeSlot, s.endTimeSlot));
           setDynamicTimeSlots(mergeTimeSlotCollections(dailySlots));
+          setDayStarts(dailySlots.map((slot) => slot.start));
         } else {
           setDynamicTimeSlots([]);
+          setDayStarts([]);
         }
         setTimetableGrid(grid);
       }
@@ -625,7 +626,17 @@ export default function ScheduleManagement() {
       console.error("Failed to load timetable:", error);
       setTimetableGrid({});
       setDynamicTimeSlots([]);
+      setDayStarts([]);
     }
+  };
+
+  /**
+   * Show a day as it is now. The date is passed on as well as set, because the
+   * state change lands on the next render and this refresh happens now.
+   */
+  const showDay = (dateKey: string) => {
+    setCustomDateKey(dateKey);
+    loadTimetable(dateKey);
   };
 
   const loadSchedules = async () => {
@@ -669,30 +680,38 @@ export default function ScheduleManagement() {
       return;
     }
 
-    const payload = {
-      ...formData,
-      batch: normalizedBatches[0] || "",
+    // `students`, not the form's `selectedStudents` (lib/schedule/schedulePayload.ts).
+    const payload = schedulePayload(formData, {
       batches: normalizedBatches,
-    };
+      endTimeSlot:
+        formData.scheduleType === "regular" && !allowCustomRegularTime
+          ? visibleTimeSlots.find((t) => t.start === formData.startTimeSlot)?.end
+          : undefined,
+    });
 
-    if (formData.scheduleType === "regular" && !allowCustomRegularTime) {
-      const slot = visibleTimeSlots.find((t) => t.start === formData.startTimeSlot);
-      if (slot) payload.endTimeSlot = slot.end;
-    }
+    const save = (body: object) =>
+      editingSchedule
+        ? apiFetch(`/schedule/${editingSchedule._id}`, { method: "PUT", body: JSON.stringify(body) })
+        : apiFetch("/schedule", { method: "POST", body: JSON.stringify(body) });
 
     setSubmitting(true);
     try {
+      try {
+        await save(payload);
+      } catch (error) {
+        // One teacher in one room with batches of different classes is not a
+        // clash: the server asks for a yes (409 CONFIRMATION_NEEDED), then saves.
+        const asked = confirmationsOf(error);
+        if (!asked.length) throw error;
+        if (!confirm(confirmQuestion(asked))) {
+          setFormError(asked.map(({ message }) => message).join(" "));
+          return;
+        }
+        await save({ ...payload, confirmed: asked.map(({ rule }) => rule) });
+      }
       if (editingSchedule) {
-        await apiFetch(`/schedule/${editingSchedule._id}`, {
-          method: "PUT",
-          body: JSON.stringify(payload),
-        });
         toast.success("Schedule updated successfully");
       } else {
-        await apiFetch("/schedule", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
         toast.success(
           formData.scheduleType === "regular"
             ? "Regular class added to timetable"
@@ -725,44 +744,30 @@ export default function ScheduleManagement() {
    * classes that were never really theirs. The endpoint sends none, which is
    * the reason it exists rather than this looping over DELETE /:id.
    *
-   * Weekly (regular) slots are untouched — one bad Tuesday must not cancel
-   * every future Tuesday.
+   * The date is published without classes, so the weekly timetable does not
+   * show on it either. The weekly slots themselves are untouched — one bad
+   * Tuesday must not cancel every future Tuesday — and the version before can
+   * be restored.
    */
   const handleClearDay = async () => {
-    const dateStr = customWeekStart.toISOString().split("T")[0];
-    const dateLabel = customWeekStart.toLocaleDateString("en-IN", {
+    const dateStr = customDateKey;
+    const dateLabel = formatDateKey(customDateKey, "en-IN", {
       weekday: "long",
       day: "numeric",
       month: "long",
       year: "numeric",
     });
-    const count = Object.values(timetableGrid).reduce(
-      (n, byBatch) =>
-        n +
-        Object.values(byBatch as Record<string, Record<string, Schedule>>).reduce(
-          (m, slots) => m + Object.keys(slots).length,
-          0
-        ),
-      0
-    );
-    if (count === 0) {
-      toast("No classes scheduled on this date.");
+    if (dayStatus?.dateKey !== dateStr) {
+      // What would be cleared is not known, so it cannot be asked about.
+      toast("This date's classes have not loaded yet. Try again in a moment.");
       return;
     }
-    if (
-      !confirm(
-        `Clear all classes on ${dateLabel}?
-
-` +
-          `${count} class${count === 1 ? "" : "es"} will be removed from this date. ` +
-          `No notification is sent to students or teachers.
-
-` +
-          `Weekly (regular) classes are not affected.`
-      )
-    ) {
+    const question = clearDayQuestion(dayStatus.day, dayStatus.classes, dateLabel);
+    if (!question) {
+      toast("There are no classes on this date already.");
       return;
     }
+    if (!confirm(question)) return;
 
     setClearingDay(true);
     try {
@@ -779,6 +784,52 @@ export default function ScheduleManagement() {
     } finally {
       setClearingDay(false);
     }
+  };
+
+  const [unpublishing, setUnpublishing] = useState(false);
+
+  /**
+   * Take the displayed date back: its daily classes are switched off, the weekly
+   * timetable shows on it again, and everyone who was told about it hears that
+   * it was withdrawn. Unlike Clear Day this tells people, and publishing the
+   * date again later is a first publish. The versions are kept.
+   */
+  const handleUnpublish = async () => {
+    const dateStr = customDateKey;
+    const dateLabel = formatDateKey(customDateKey, "en-IN", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
+    if (dayStatus?.dateKey !== dateStr) {
+      toast("This date's classes have not loaded yet. Try again in a moment.");
+      return;
+    }
+    const question = unpublishQuestion(dayStatus.day, dayStatus.classes, dateLabel);
+    if (!question) {
+      toast("This date is not published.");
+      return;
+    }
+    if (!confirm(question)) return;
+
+    setUnpublishing(true);
+    try {
+      const result = (await apiFetch(dayPath(dateStr, "/unpublish"), {
+        method: "POST",
+        // The version the admin was looking at: refused if someone changed the date since.
+        body: JSON.stringify(dayStatus.day ? { fromVersion: dayStatus.day.publishedVersion } : {}),
+      })) as DayPublished;
+      toast.success(`Unpublished. ${unpublishedSentence(result)}`);
+    } catch (error) {
+      toast.error((error as Error).message || "Failed to unpublish the date");
+      // DAY_CHANGED, NOT_PUBLISHED: what is shown is out of date.
+      if (!refusalCode(error)) return;
+    } finally {
+      setUnpublishing(false);
+    }
+    await loadTimetable(dateStr);
+    await loadSchedules();
   };
 
   const handleDelete = async (id: string) => {
@@ -822,17 +873,13 @@ export default function ScheduleManagement() {
       // belongs to.
       const leaves = (await apiFetch("/leaves?status=approved")) as LeaveRecord[];
 
-      const checkDate = new Date(date);
-      checkDate.setHours(0, 0, 0, 0);
-
-      // Teachers whose approved leave overlaps the selected date.
+      // Teachers whose approved leave overlaps the selected date, compared as
+      // IST days ("YYYY-MM-DD" strings compare in date order).
       const teacherIds = (Array.isArray(leaves) ? leaves : [])
         .filter((leave) => {
-          const leaveStart = new Date(leave.startDate);
-          leaveStart.setHours(0, 0, 0, 0);
-          const leaveEnd = new Date(leave.endDate);
-          leaveEnd.setHours(23, 59, 59, 999);
-          return checkDate >= leaveStart && checkDate <= leaveEnd;
+          const leaveStart = dateKeyOf(leave.startDate);
+          const leaveEnd = dateKeyOf(leave.endDate);
+          return !!leaveStart && !!leaveEnd && date >= leaveStart && date <= leaveEnd;
         })
         .map((leave) => leave.teacherId)
         .filter(Boolean);
@@ -842,6 +889,12 @@ export default function ScheduleManagement() {
       console.error("Error fetching teachers on leave:", error);
       setTeachersOnLeave([]);
     }
+  };
+
+  /** On approved leave that day. Leave rows hold the teacher's _id or firebaseUid. */
+  const isTeacherOnLeave = (teacherId: string) => {
+    const uid = teachers.find((t) => t.id === teacherId)?.firebaseUid;
+    return teachersOnLeave.includes(teacherId) || Boolean(uid && teachersOnLeave.includes(uid));
   };
 
   const openEditModal = (schedule: Schedule) => {
@@ -861,34 +914,32 @@ export default function ScheduleManagement() {
       dayOfWeek: schedule.dayOfWeek || 1,
       startTimeSlot: schedule.startTimeSlot,
       endTimeSlot: schedule.endTimeSlot,
-      date: schedule.date
-        ? new Date(schedule.date).toISOString().split("T")[0]
-        : "",
+      date: schedule.dateKey || dateKeyOf(schedule.date) || "",
       subject: schedule.subject,
       classLevel: schedule.classLevel,
       batch: schedule.batch,
       batches: getScheduleBatches(schedule),
-      roomNumber: schedule.roomNumber,
+      roomNumber: schedule.roomNumber ?? null,
       teacherId: schedule.teacherId || "",
+      coTeachers: schedule.coTeachers || [],
+      notes: schedule.notes || "",
       selectedStudents: schedule.students || [],
     });
     setIsModalOpen(true);
     
     // Fetch teachers on leave for the schedule date
-    if (schedule.date) {
-      fetchTeachersOnLeave(new Date(schedule.date).toISOString().split("T")[0]);
+    const scheduleDateKey = schedule.dateKey || dateKeyOf(schedule.date);
+    if (scheduleDateKey) {
+      fetchTeachersOnLeave(scheduleDateKey);
     } else if (schedule.dayOfWeek !== undefined) {
-      // For regular schedule, check current week
-      const today = new Date();
-      const currentDayOfWeek = today.getDay();
-      const daysToAdd = schedule.dayOfWeek - currentDayOfWeek;
-      const targetDate = new Date(today);
-      targetDate.setDate(today.getDate() + daysToAdd);
-      fetchTeachersOnLeave(targetDate.toISOString().split("T")[0]);
+      // For regular schedule, check current week (IST)
+      const today = todayKey();
+      fetchTeachersOnLeave(addDays(today, schedule.dayOfWeek - weekdayOf(today)));
     }
   };
 
   const openCellModal = (dayOfWeek: number, timeSlot: string, customDate?: string, classLevel?: string, batch?: string) => {
+    if (!canEditClasses) return;
     // Determine existing schedule based on mode
     let existingSchedule: Schedule | undefined = undefined;
     if (activeTab === 'regular') {
@@ -927,13 +978,9 @@ export default function ScheduleManagement() {
       if (customDate) {
         fetchTeachersOnLeave(customDate);
       } else if (activeTab === "regular") {
-        // For regular schedule, check current week
-        const today = new Date();
-        const currentDayOfWeek = today.getDay();
-        const daysToAdd = dayOfWeek - currentDayOfWeek;
-        const targetDate = new Date(today);
-        targetDate.setDate(today.getDate() + daysToAdd);
-        fetchTeachersOnLeave(targetDate.toISOString().split("T")[0]);
+        // For regular schedule, check current week (IST)
+        const today = todayKey();
+        fetchTeachersOnLeave(addDays(today, dayOfWeek - weekdayOf(today)));
       }
     }
   };
@@ -955,6 +1002,8 @@ export default function ScheduleManagement() {
       batches: filterBatch ? [filterBatch] : [],
       roomNumber: defaultRoomNumber,
       teacherId: "",
+      coTeachers: [],
+      notes: "",
       selectedStudents: [],
     });
   };
@@ -1142,9 +1191,11 @@ export default function ScheduleManagement() {
               if (sch) {
                 cell.value = {
                   richText: [
-                    { text: sch.subject + "\n",                          font: { bold: true, size: 11, color: { argb: dc.accent } } },
-                    { text: (sch.teacherName || "Teacher TBA") + "\n",   font: { size: 9, italic: true, color: { argb: C_TEXT_MED } } },
+                    { text: exportTitle(sch) + "\n",                          font: { bold: true, size: 11, color: { argb: dc.accent } } },
+                    { text: (teachersLabel(sch) || "Teacher TBA") + "\n", font: { size: 9, italic: true, color: { argb: C_TEXT_MED } } },
                     { text: roomName(scheduleRooms, sch.roomNumber),     font: { size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(ownTime(sch) ? [{ text: "\n" + ownTime(sch), font: { size: 9, color: { argb: C_TEXT_MED } } }] : []),
+                    ...(sch.notes ? [{ text: "\n" + sch.notes,           font: { size: 9, color: { argb: C_TEXT_MED } } }] : []),
                   ],
                 };
                 cell.fill      = solidFill(dc.bg);
@@ -1180,8 +1231,8 @@ export default function ScheduleManagement() {
         //   Sheet 3 : Teacher Duty Chart  (teacher × time slot)
         // ════════════════════════════════════════════════════════════════════════
         const grid    = timetableGrid as Record<string, Record<string, Record<string, Schedule>>>;
-        const dateStr = customWeekStart.toISOString().split("T")[0];
-        const dateLbl = customWeekStart.toLocaleDateString("en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+        const dateStr = customDateKey;
+        const dateLbl = formatDateKey(customDateKey, "en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
         const numCols = visibleTimeSlots.length + 1;
 
         // Flatten all schedules for KPIs and teacher chart
@@ -1196,8 +1247,8 @@ export default function ScheduleManagement() {
           });
         });
         const kpiClasses  = allSchs.length;
-        const kpiTeachers = new Set(allSchs.map(s => s.teacherName).filter(Boolean)).size;
-        const kpiRooms    = new Set(allSchs.map(s => s.roomNumber)).size;
+        const kpiTeachers = new Set(allSchs.flatMap(namesOfTeachers)).size;
+        const kpiRooms    = new Set(allSchs.map(s => s.roomNumber).filter(Boolean)).size;
         const kpiBatches  = new Set(allSchs.map(s => `${s._cl}|${s._bn}`)).size;
 
         // ── Helper: fill every cell in a row with a background colour ──────────
@@ -1378,9 +1429,11 @@ export default function ScheduleManagement() {
                 const isCust = sch.scheduleType === "custom";
                 cell.value = {
                   richText: [
-                    { text: sch.subject + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
-                    { text: (sch.teacherName || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
+                    { text: exportTitle(sch) + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
+                    { text: (teachersLabel(sch) || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
                     { text: roomName(scheduleRooms, sch.roomNumber), font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(ownTime(sch) ? [{ text: "\n" + ownTime(sch), font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
+                    ...(sch.notes ? [{ text: "\n" + sch.notes, font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
                     ...(isCust ? [{ text: "\n★ Special", font: { name: "Calibri", size: 8, bold: true, color: { argb: C_AMBER } } }] : []),
                   ],
                 };
@@ -1419,12 +1472,24 @@ export default function ScheduleManagement() {
         const tNumCols = visibleTimeSlots.length + 1;
 
         // Build teacher → slots map
-        type TeachEntry = { slot: string; subject: string; cl: string; bn: string; room: number };
+        type TeachEntry = { slot: string; subject: string; cl: string; who: string[]; room?: number | null; time: string };
+        const classWithBatch = (cl: string, bn: string) => `Class ${cl}${bn ? ` · ${bn}` : ""}`;
         const teacherMap: Record<string, TeachEntry[]> = {};
         allSchs.forEach(s => {
-          const t = s.teacherName || "Unassigned";
-          if (!teacherMap[t]) teacherMap[t] = [];
-          teacherMap[t].push({ slot: s.startTimeSlot, subject: s.subject, cl: s._cl, bn: s._bn, room: s.roomNumber });
+          // A class with two teachers is on both their rows.
+          const names = namesOfTeachers(s);
+          (names.length ? names : ["Unassigned"]).forEach(t => {
+            if (!teacherMap[t]) teacherMap[t] = [];
+            // Batches taught together (one subject, one room) are one class here.
+            const subject = exportTitle(s);
+            const together = teacherMap[t].find((e) => e.slot === s.startTimeSlot && e.subject === subject && e.room === s.roomNumber);
+            if (together) {
+              const who = classWithBatch(s._cl, s._bn);
+              if (!together.who.includes(who)) together.who.push(who);
+            } else {
+              teacherMap[t].push({ slot: s.startTimeSlot, subject, cl: s._cl, who: [classWithBatch(s._cl, s._bn)], room: s.roomNumber, time: ownTime(s) });
+            }
+          });
         });
         const teacherNames = Object.keys(teacherMap).sort();
 
@@ -1448,7 +1513,7 @@ export default function ScheduleManagement() {
         teacherNames.forEach((teacher, idx) => {
           const rowBg = idx % 2 === 0 ? C_WHITE : C_GRAY_LIGHT;
           const row = tWs.addRow([teacher, ...visibleTimeSlots.map(() => "")]);
-          row.height = 60;
+          row.height = 60 * Math.max(1, ...visibleTimeSlots.map((slot) => (teacherMap[teacher] ?? []).filter((e) => e.slot === slot.start).length));
           row.eachCell({ includeEmpty: true }, (cell, col) => {
             if (col === 1) {
               cell.value     = teacher;
@@ -1458,15 +1523,18 @@ export default function ScheduleManagement() {
               cell.border    = { top:{style:"thin",color:{argb:C_GRAY_MID}}, left:{style:"thick",color:{argb:C_EMERALD}}, bottom:{style:"thin",color:{argb:C_GRAY_MID}}, right:{style:"medium",color:{argb:C_GRAY_DARK}} };
             } else {
               const slot = visibleTimeSlots[col - 2];
-              const entry = teacherMap[teacher]?.find(e => e.slot === slot?.start);
+              // More than one only on the row of classes without a teacher.
+              const entries = (teacherMap[teacher] ?? []).filter(e => e.slot === slot?.start);
+              const entry = entries[0];
               if (entry) {
                 const cp = CP[entry.cl] ?? CP["12"];
                 cell.value = {
-                  richText: [
-                    { text: entry.subject + "\n",                                    font: { name: "Calibri", bold: true, size: 11, color: { argb: cp.dark } } },
-                    { text: `Class ${entry.cl}${entry.bn ? " · " + entry.bn : ""}\n`, font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } },
-                    { text: roomName(scheduleRooms, entry.room),                     font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
-                  ],
+                  richText: entries.flatMap((e, i) => [
+                    { text: (i ? "\n\n" : "") + e.subject + "\n",                      font: { name: "Calibri", bold: true, size: 11, color: { argb: cp.dark } } },
+                    { text: e.who.join(" + ") + "\n",                                  font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } },
+                    { text: roomName(scheduleRooms, e.room),                         font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(e.time ? [{ text: "\n" + e.time,                               font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
+                  ]),
                 };
                 cell.fill      = solidFill(cp.pale);
                 cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
@@ -1496,8 +1564,8 @@ export default function ScheduleManagement() {
         // CUSTOM SCHEDULE – enhanced single sheet
         // ════════════════════════════════════════════════════════════════════════
         const customGrid  = timetableGrid as Record<string, Record<string, Record<string, Schedule>>>;
-        const custDateStr = customWeekStart.toISOString().split("T")[0];
-        const custDateLbl = customWeekStart.toLocaleDateString("en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+        const custDateStr = customDateKey;
+        const custDateLbl = formatDateKey(customDateKey, "en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
         const custNumCols = visibleTimeSlots.length + 1;
 
         const custWs = wb.addWorksheet("Custom Schedule", {
@@ -1550,9 +1618,11 @@ export default function ScheduleManagement() {
                 const isCust = sch.scheduleType === "custom";
                 cell.value = {
                   richText: [
-                    { text: sch.subject + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
-                    { text: (sch.teacherName || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
+                    { text: exportTitle(sch) + "\n",               font: { name: "Calibri", bold: true, size: 11, color: { argb: isCust ? C_AMBER : cp.dark } } },
+                    { text: (teachersLabel(sch) || "TBA") + "\n",font: { name: "Calibri", size: 9, italic: true, color: { argb: C_TEXT_MED } } },
                     { text: roomName(scheduleRooms, sch.roomNumber), font: { name: "Calibri", size: 9, bold: true, color: { argb: C_TEXT_LIGHT } } },
+                    ...(ownTime(sch) ? [{ text: "\n" + ownTime(sch), font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
+                    ...(sch.notes ? [{ text: "\n" + sch.notes, font: { name: "Calibri", size: 9, color: { argb: C_TEXT_MED } } }] : []),
                     ...(isCust ? [{ text: "\n★ Custom", font: { name: "Calibri", size: 8, bold: true, color: { argb: C_AMBER } } }] : []),
                   ],
                 };
@@ -1663,13 +1733,16 @@ export default function ScheduleManagement() {
                 <option value="all">All Slots</option>
               </select>
             </div>
-            <AdminTimeSlotsConfig onTimeSlotsUpdated={() => loadInitialData()} />
-            <ManageRoomsConfig
-              onRoomsUpdated={() => {
-                reloadRooms();
-                setRoomsVersion((v) => v + 1);
-              }}
-            />
+            {canEditClasses && <AdminTimeSlotsConfig onTimeSlotsUpdated={() => loadTimeSlots(timeSlotView)} />}
+            {canEditClasses && (
+              <ManageRoomsConfig
+                onRoomsUpdated={() => {
+                  reloadRooms();
+                  setRoomsVersion((v) => v + 1);
+                }}
+              />
+            )}
+            {canEditClasses && <TeacherNamesConfig />}
           </div>
         </div>
       )}
@@ -1725,36 +1798,38 @@ export default function ScheduleManagement() {
                 </svg>
                 Export Excel
               </button>
-              <button
-                onClick={() => {
-                  resetForm();
-                  setFormData((prev) => ({
-                    ...prev,
-                    scheduleType: "regular",
-                    classLevel: filterClass,
-                    batch: filterBatch,
-                    batches: filterBatch ? [filterBatch] : [],
-                  }));
-                  setIsModalOpen(true);
-                }}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-lg shadow-emerald-500/30 hover:shadow-xl transition-all duration-200 hover:scale-105"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="w-4 h-4"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={2}
-                  stroke="currentColor"
+              {canEditClasses && (
+                <button
+                  onClick={() => {
+                    resetForm();
+                    setFormData((prev) => ({
+                      ...prev,
+                      scheduleType: "regular",
+                      classLevel: filterClass,
+                      batch: filterBatch,
+                      batches: filterBatch ? [filterBatch] : [],
+                    }));
+                    setIsModalOpen(true);
+                  }}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-lg shadow-emerald-500/30 hover:shadow-xl transition-all duration-200 hover:scale-105"
                 >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M12 4.5v15m7.5-7.5h-15"
-                  />
-                </svg>
-                Add Class
-              </button>
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    className="w-4 h-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    strokeWidth={2}
+                    stroke="currentColor"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M12 4.5v15m7.5-7.5h-15"
+                    />
+                  </svg>
+                  Add Class
+                </button>
+              )}
             </div>
           </div>
 
@@ -1794,12 +1869,13 @@ export default function ScheduleManagement() {
                               onClick={() =>
                                 openCellModal(dayIndex, slot.start)
                               }
-                              className="px-2 py-2 border-r border-b border-slate-200 cursor-pointer hover:bg-emerald-100/50 transition-all duration-200 group"
+                              className={`px-2 py-2 border-r border-b border-slate-200 ${canEditClasses ? "cursor-pointer" : "cursor-default"} hover:bg-emerald-100/50 transition-all duration-200 group`}
                             >
                               {cell ? (
                                 <div className="bg-gradient-to-br from-emerald-50 to-teal-50 border-2 border-emerald-300 rounded-lg p-3 min-h-[80px] hover:shadow-lg transition-shadow duration-200 hover:scale-105 transform">
                                   <p className="font-bold text-sm text-emerald-900 truncate mb-1">
                                     {cell.subject}
+                                    {cell.type === "exam" && <TestBadge />}
                                   </p>
                                   <div className="flex items-center justify-between text-xs text-slate-600 mt-2">
                                     <span className="flex items-center gap-1">
@@ -1810,11 +1886,13 @@ export default function ScheduleManagement() {
                                     </span>
                                   </div>
                                   <p className="text-xs text-slate-600 truncate mt-1 font-medium">
-                                    {cell.teacherName || cell.teacherId || 'TBA'}
+                                    {teachersLabel(cell) || cell.teacherId || 'TBA'}
                                   </p>
+                                  <OwnTime time={ownTime(cell)} />
+                                  <CellNotes notes={cell.notes} />
                                 </div>
                               ) : (
-                                <div className="h-full min-h-[80px] w-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                                <div className={`h-full min-h-[80px] w-full flex items-center justify-center opacity-0 ${canEditClasses ? "group-hover:opacity-100" : ""} transition-opacity duration-200`}>
                                   <div className="text-center">
                                     <span className="text-3xl font-light text-emerald-400">+</span>
                                     <p className="text-[10px] text-slate-400 mt-1">Add Class</p>
@@ -1842,11 +1920,7 @@ export default function ScheduleManagement() {
             <div className="flex items-center gap-4">
               <div className="bg-slate-50 p-1 rounded-lg border border-slate-200 flex items-center">
                 <button
-                  onClick={() => {
-                    const newDate = new Date(customWeekStart);
-                    newDate.setDate(newDate.getDate() - 1);
-                    setCustomWeekStart(newDate);
-                  }}
+                  onClick={() => setCustomDateKey((key) => addDays(key, -1))}
                   className="p-2 hover:bg-white rounded shadow-sm transition-colors text-slate-600"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
@@ -1855,18 +1929,11 @@ export default function ScheduleManagement() {
                 </button>
                 <div className="px-4 text-center min-w-[200px]">
                   <p className="text-sm font-semibold text-slate-800">
-                    {(() => {
-                        const d = new Date(customWeekStart);
-                        return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-                    })()}
+                    {formatDateKey(customDateKey, 'en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
                   </p>
                 </div>
                 <button
-                  onClick={() => {
-                    const newDate = new Date(customWeekStart);
-                    newDate.setDate(newDate.getDate() + 1);
-                    setCustomWeekStart(newDate);
-                  }}
+                  onClick={() => setCustomDateKey((key) => addDays(key, 1))}
                   className="p-2 hover:bg-white rounded shadow-sm transition-colors text-slate-600"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
@@ -1875,7 +1942,7 @@ export default function ScheduleManagement() {
                 </button>
               </div>
               <button 
-                onClick={() => setCustomWeekStart(new Date())}
+                onClick={() => setCustomDateKey(todayKey())}
                 className="text-sm text-emerald-600 font-medium hover:text-emerald-700 underline"
               >
                 Jump to Today
@@ -1893,48 +1960,65 @@ export default function ScheduleManagement() {
                 </svg>
                 Export Excel
               </button>
-              {/* Destructive, so it is styled as such and sits apart from the
-                  additive actions. Silent by design — see handleClearDay. */}
-              <button
-                onClick={handleClearDay}
-                disabled={clearingDay}
-                className="bg-white hover:bg-red-50 text-red-600 border border-red-200 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                title="Remove every class on this date. No notifications are sent."
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                </svg>
-                {clearingDay ? "Clearing…" : "Clear Day"}
-              </button>
-              <button
-                onClick={() => setIsImportOpen(true)}
-                className="bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200"
-                title="Extract a schedule from an uploaded photo"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M7.5 7.5L12 3m0 0l4.5 4.5M12 3v13.5" />
-                </svg>
-                Upload Schedule
-              </button>
-              <button
-                onClick={() => {
-                  resetForm();
-                  setFormData(prev => ({
-                    ...prev,
-                    scheduleType: 'custom',
-                    date: customWeekStart.toISOString().split('T')[0]
-                  }));
-                  setIsModalOpen(true);
-                }}
-                className="bg-amber-600 hover:bg-amber-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-lg shadow-amber-500/30 hover:shadow-xl transition-all duration-200 hover:scale-105 w-full sm:w-auto justify-center"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                </svg>
-                Add Schedule
-              </button>
+              {canEditClasses && (
+                <>
+                  {/* Destructive, so it is styled as such and sits apart from the
+                      additive actions. Silent by design — see handleClearDay. */}
+                  <button
+                    onClick={handleClearDay}
+                    disabled={clearingDay}
+                    className="bg-white hover:bg-red-50 text-red-600 border border-red-200 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="Publish this date without classes. No notifications are sent."
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+                    </svg>
+                    {clearingDay ? "Clearing…" : "Clear Day"}
+                  </button>
+                  <button
+                    onClick={() => setImporting({ dateKey: customDateKey, openDraft: false })}
+                    className="bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:shadow-md transition-all duration-200"
+                    title="Import a day from its Excel sheet or a photo of it"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M7.5 7.5L12 3m0 0l4.5 4.5M12 3v13.5" />
+                    </svg>
+                    Upload Schedule
+                  </button>
+                  <button
+                    onClick={() => {
+                      resetForm();
+                      setFormData(prev => ({
+                        ...prev,
+                        scheduleType: 'custom',
+                        date: customDateKey
+                      }));
+                      setIsModalOpen(true);
+                    }}
+                    className="bg-amber-600 hover:bg-amber-700 text-white px-5 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-lg shadow-amber-500/30 hover:shadow-xl transition-all duration-200 hover:scale-105 w-full sm:w-auto justify-center"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                    </svg>
+                    Add Schedule
+                  </button>
+                </>
+              )}
             </div>
           </div>
+
+          {canEditClasses && dayStatus?.dateKey === customDateKey && (
+            <ScheduleDayBar
+              day={dayStatus.day}
+              failed={dayStatus.failed}
+              empty={dayStatus.classes === 0}
+              onContinueDraft={() => setImporting({ dateKey: customDateKey, openDraft: true })}
+              onShowVersions={() => setVersionsOf(customDateKey)}
+              onUnpublish={handleUnpublish}
+              unpublishing={unpublishing}
+            />
+          )}
+          <HiddenClasses count={hiddenClasses} />
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
             <div className="overflow-x-auto">
@@ -1982,26 +2066,31 @@ export default function ScheduleManagement() {
                             key={slot.start}
                             onClick={() => {
                               // Pass class and batch specifically for this cell
-                              const dateString = customWeekStart.toISOString().split("T")[0];
+                              const dateString = customDateKey;
                               openCellModal(0, slot.start, dateString, row.classLevel, row.batchName);
                             }}
-                            className="px-1 py-1 border-r border-slate-100 cursor-pointer hover:bg-emerald-50 transition-colors relative"
+                            className={`px-1 py-1 border-r border-slate-100 ${canEditClasses ? "cursor-pointer" : "cursor-default"} hover:bg-emerald-50 transition-colors relative`}
                           >
                             {cell ? (
                               <div className="bg-white border border-l-4 border-l-emerald-500 border-slate-200 rounded p-1.5 shadow-sm h-full min-h-[60px] hover:shadow-md transition-shadow">
                                 <p className="font-semibold text-xs text-slate-800 truncate leading-tight mb-0.5" title={cell.subject}>
                                   {cell.subject}
+                                  {cell.type === "exam" && <TestBadge />}
                                 </p>
                                 <p className="text-[10px] text-slate-500 truncate" title={getBatchDisplayLabel(cell)}>
                                   {getBatchDisplayLabel(cell)}
                                 </p>
                                 <div className="flex items-center justify-between text-[10px] text-slate-500">
                                   <span className="truncate max-w-[70px]" title={roomName(scheduleRooms, cell.roomNumber)}>{roomName(scheduleRooms, cell.roomNumber)}</span>
-                                  <span className="truncate max-w-[60px]" title={cell.teacherName || cell.teacherId || 'TBA'}>{(cell.teacherName || cell.teacherId || 'TBA')?.split(' ')[0]}</span>
+                                  <span className="truncate max-w-[60px]" title={teachersLabel(cell) || cell.teacherId || 'TBA'}>
+                                    {namesOfTeachers(cell).map((name) => name.split(' ')[0]).join(', ') || cell.teacherId || 'TBA'}
+                                  </span>
                                 </div>
+                                <OwnTime time={ownTime(cell)} />
+                                <CellNotes notes={cell.notes} />
                               </div>
                             ) : (
-                              <div className="h-full min-h-[60px] w-full flex items-center justify-center opacity-0 group-hover:opacity-100 text-slate-300">
+                              <div className={`h-full min-h-[60px] w-full flex items-center justify-center opacity-0 ${canEditClasses ? "group-hover:opacity-100" : ""} text-slate-300`}>
                                 <span className="text-xl font-light">+</span>
                               </div>
                             )}
@@ -2032,11 +2121,7 @@ export default function ScheduleManagement() {
             <div className="flex items-center gap-4">
               <div className="bg-slate-50 p-1 rounded-lg border border-slate-200 flex items-center">
                 <button
-                  onClick={() => {
-                    const newDate = new Date(customWeekStart);
-                    newDate.setDate(newDate.getDate() - 1);
-                    setCustomWeekStart(newDate);
-                  }}
+                  onClick={() => setCustomDateKey((key) => addDays(key, -1))}
                   className="p-2 hover:bg-white rounded shadow-sm transition-colors text-slate-600"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
@@ -2045,18 +2130,11 @@ export default function ScheduleManagement() {
                 </button>
                 <div className="px-4 text-center min-w-[200px]">
                   <p className="text-sm font-semibold text-slate-800">
-                    {(() => {
-                        const d = new Date(customWeekStart);
-                        return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-                    })()}
+                    {formatDateKey(customDateKey, 'en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
                   </p>
                 </div>
                 <button
-                  onClick={() => {
-                    const newDate = new Date(customWeekStart);
-                    newDate.setDate(newDate.getDate() + 1);
-                    setCustomWeekStart(newDate);
-                  }}
+                  onClick={() => setCustomDateKey((key) => addDays(key, 1))}
                   className="p-2 hover:bg-white rounded shadow-sm transition-colors text-slate-600"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
@@ -2065,7 +2143,7 @@ export default function ScheduleManagement() {
                 </button>
               </div>
               <button 
-                onClick={() => setCustomWeekStart(new Date())}
+                onClick={() => setCustomDateKey(todayKey())}
                 className="text-sm text-emerald-600 font-medium hover:text-emerald-700 underline"
               >
                 Jump to Today
@@ -2083,6 +2161,11 @@ export default function ScheduleManagement() {
               Export Excel
             </button>
           </div>
+
+          {viewedDay?.dateKey === customDateKey && (
+            <p className="text-sm font-medium text-slate-600">{daySourceLabel(viewedDay)}</p>
+          )}
+          <HiddenClasses count={hiddenClasses} />
 
           {/* Same Table Structure as Custom View (Read Only or Editable?) - Editable is fine */}
           <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
@@ -2129,8 +2212,8 @@ export default function ScheduleManagement() {
                             key={slot.start}
                             onClick={() => {
                               // Enable editing even in Daily View for convenience
-                              const dateString = customWeekStart.toISOString().split("T")[0];
-                              const dayOfWk = customWeekStart.getDay();
+                              const dateString = customDateKey;
+                              const dayOfWk = weekdayOf(customDateKey);
                               // However, if we edit, we should be careful about 'ScheduleType'.
                               // If it's a regular schedule displayed here, editing it might be tricky if we want to change just this instance.
                               // But the system seems to support overrides via Custom Schedules. 
@@ -2144,24 +2227,29 @@ export default function ScheduleManagement() {
                               // TO keep it simple, I'll pass 'custom' as default type for new events here.
                               openCellModal(dayOfWk, slot.start, dateString, row.classLevel, row.batchName);
                             }}
-                            className="px-1 py-1 border-r border-slate-100 cursor-pointer hover:bg-emerald-50 transition-colors relative"
+                            className={`px-1 py-1 border-r border-slate-100 ${canEditClasses ? "cursor-pointer" : "cursor-default"} hover:bg-emerald-50 transition-colors relative`}
                           >
                             {cell ? (
                               <div className={`border border-l-4 ${cell.scheduleType === 'custom' ? 'border-l-amber-500 bg-amber-50' : 'border-l-emerald-500 bg-white'} border-slate-200 rounded p-1.5 shadow-sm h-full min-h-[60px] hover:shadow-md transition-shadow`}>
                                 <p className="font-semibold text-xs text-slate-800 truncate leading-tight mb-0.5" title={cell.subject}>
                                   {cell.subject}
+                                  {cell.type === "exam" && <TestBadge />}
                                 </p>
                                 <p className="text-[10px] text-slate-500 truncate" title={getBatchDisplayLabel(cell)}>
                                   {getBatchDisplayLabel(cell)}
                                 </p>
                                 <div className="flex items-center justify-between text-[10px] text-slate-500">
                                   <span className="truncate max-w-[70px]" title={roomName(scheduleRooms, cell.roomNumber)}>{roomName(scheduleRooms, cell.roomNumber)}</span>
-                                  <span className="truncate max-w-[60px]" title={cell.teacherName || cell.teacherId || 'TBA'}>{(cell.teacherName || cell.teacherId || 'TBA')?.split(' ')[0]}</span>
+                                  <span className="truncate max-w-[60px]" title={teachersLabel(cell) || cell.teacherId || 'TBA'}>
+                                    {namesOfTeachers(cell).map((name) => name.split(' ')[0]).join(', ') || cell.teacherId || 'TBA'}
+                                  </span>
                                 </div>
+                                <OwnTime time={ownTime(cell)} />
+                                <CellNotes notes={cell.notes} />
                                 {cell.scheduleType === 'custom' && <span className="text-[9px] text-amber-600 font-bold block mt-0.5">Custom</span>}
                               </div>
                             ) : (
-                              <div className="h-full min-h-[60px] w-full flex items-center justify-center opacity-0 group-hover:opacity-100 text-slate-300">
+                              <div className={`h-full min-h-[60px] w-full flex items-center justify-center opacity-0 ${canEditClasses ? "group-hover:opacity-100" : ""} text-slate-300`}>
                                 <span className="text-xl font-light">+</span>
                               </div>
                             )}
@@ -2181,8 +2269,8 @@ export default function ScheduleManagement() {
       {activeTab === "room_occupancy" && (
         <RoomOccupancyView
           slots={visibleTimeSlots}
-          date={customWeekStart}
-          onDateChange={setCustomWeekStart}
+          dateKey={customDateKey}
+          onDateChange={setCustomDateKey}
           classLabel={classLabel}
           instituteName={instituteName}
           refreshKey={roomsVersion}
@@ -2523,14 +2611,14 @@ export default function ScheduleManagement() {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Room Number
+                      Room
                     </label>
                     <select
-                      value={formData.roomNumber}
+                      value={formData.roomNumber ?? ""}
                       onChange={(e) =>
                         setFormData({
                           ...formData,
-                          roomNumber: Number(e.target.value),
+                          roomNumber: e.target.value ? Number(e.target.value) : null,
                         })
                       }
                       className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
@@ -2539,7 +2627,9 @@ export default function ScheduleManagement() {
                           room's PERMANENT number — what the schedule stores —
                           and the label its current name. Switched-off rooms
                           are not offered, except the one an edited class is
-                          already in, so editing never silently moves a class. */}
+                          already in, so editing never silently moves a class.
+                          A class may also have no room. */}
+                      <option value="">No room</option>
                       {bookableRooms(scheduleRooms, editingSchedule?.roomNumber).map((room) => (
                         <option key={room.number} value={room.number}>
                           {room.name}
@@ -2555,15 +2645,17 @@ export default function ScheduleManagement() {
                     <select
                       value={formData.teacherId}
                       onChange={(e) =>
-                        setFormData({ ...formData, teacherId: e.target.value })
+                        setFormData({
+                          ...formData,
+                          teacherId: e.target.value,
+                          coTeachers: coTeachersWithout(formData.coTeachers, e.target.value),
+                        })
                       }
                       className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                     >
                       <option value="">Select Teacher</option>
                       {teachers.map((t) => {
-                        // Check if teacher is on leave by matching against both _id and firebaseUid
-                        const isOnLeave = teachersOnLeave.includes(t.id) || 
-                                          !!(t.firebaseUid && teachersOnLeave.includes(t.firebaseUid));
+                        const isOnLeave = isTeacherOnLeave(t.id);
                         return (
                           <option 
                             key={t.id} 
@@ -2576,6 +2668,34 @@ export default function ScheduleManagement() {
                         );
                       })}
                     </select>
+                  </div>
+                </div>
+
+                {/* Other teachers & note */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <p className="block text-sm font-medium text-gray-700 mb-1">Other Teachers (Optional)</p>
+                    <CoTeacherPicker
+                      coTeachers={formData.coTeachers}
+                      mainTeacherId={formData.teacherId}
+                      teachers={teachers}
+                      unavailable={(id) => (isTeacherOnLeave(id) ? "on Leave" : undefined)}
+                      onChange={(coTeachers) => setFormData({ ...formData, coTeachers })}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="schedule-notes" className="block text-sm font-medium text-gray-700 mb-1">
+                      Note for students (Optional)
+                    </label>
+                    <input
+                      id="schedule-notes"
+                      type="text"
+                      maxLength={500}
+                      value={formData.notes}
+                      onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                      placeholder="e.g. Extra Class"
+                      className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                    />
                   </div>
                 </div>
 
@@ -2710,25 +2830,36 @@ export default function ScheduleManagement() {
         )}
       </AnimatePresence>
 
-      <ScheduleImportFlow
-        isOpen={isImportOpen}
-        onClose={() => setIsImportOpen(false)}
-        defaultDate={customWeekStart.toISOString().split("T")[0]}
-        batches={batches}
-        teachers={teachers}
-        visibleTimeSlots={visibleTimeSlots}
-        classLevels={CLASS_LEVELS}
-        onImported={(importedDate) => {
-          // Show the day that was just imported. The date is passed explicitly
-          // as well as set, because the state change lands on the next render
-          // and this refresh happens now.
-          setCustomWeekStart(new Date(importedDate));
-          setActiveTab("custom");
-          loadTimetable(importedDate);
-          loadSchedules();
-          setIsImportOpen(false);
-        }}
-      />
+      {importing && (
+        <ScheduleImportFlow
+          {...importing}
+          batches={batches}
+          teachers={teachers}
+          visibleTimeSlots={visibleTimeSlots}
+          classLevels={CLASS_LEVELS}
+          onClose={(draftDate) => {
+            setImporting(null);
+            showDay(draftDate ?? customDateKey);
+          }}
+          onPublished={(publishedDate) => {
+            setImporting(null);
+            showDay(publishedDate);
+            loadSchedules();
+          }}
+        />
+      )}
+
+      {versionsOf && (
+        <ScheduleVersionsPanel
+          dateKey={versionsOf}
+          onClose={() => setVersionsOf(null)}
+          onRestored={() => {
+            setVersionsOf(null);
+            showDay(versionsOf);
+            loadSchedules();
+          }}
+        />
+      )}
     </div>
   );
 }
