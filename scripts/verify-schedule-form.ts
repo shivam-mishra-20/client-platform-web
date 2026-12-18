@@ -57,8 +57,12 @@ import { cellRef, groupKeyOf, groupTitleOf, importFile, sheetFound, tabQuestion 
 import { parseRooms, roomName } from "../src/lib/schedule/rooms";
 import { DraftSaver, unsentEdits, type ServerDraft } from "../src/lib/schedule/draftSaver";
 import {
+  allConfirmed,
+  canRestore,
   changeLabel,
   clearDayQuestion,
+  confirmationsOf,
+  confirmQuestion,
   draftLabel,
   isScheduleDate,
   momentLabel,
@@ -66,6 +70,8 @@ import {
   publishedLabel,
   publishedSentence,
   readDayStatus,
+  unpublishedSentence,
+  unpublishQuestion,
   versionDetail,
   versionLabel,
   type DayPreview,
@@ -406,7 +412,12 @@ check("saving the rooms keeps their short names", /aliases: room\.aliases,\s*\}\
 const importFlow = fs.readFileSync(path.join(__dirname, "..", "..", "src", "components", "admin", "app-management", "ScheduleImportFlow.tsx"), "utf8");
 check("the import no longer adds classes itself", /schedule\/bulk/.test(importFlow), false);
 check("a draft is not kept in the browser's session any more", /scheduleImport_draft/.test(importFlow), false);
-check("publishing names the draft and the version that were compared", /draftUpdatedAt: preview\.draftUpdatedAt, fromVersion: preview\.publishedVersion/.test(importFlow), true);
+check("publishing names the draft and the version that were compared, and what was confirmed", /draftUpdatedAt: preview\.draftUpdatedAt,\s*fromVersion: preview\.publishedVersion,\s*confirmed,/.test(importFlow), true);
+check("Publish waits until every question is ticked", /disabled=\{busy !== null \|\| !allConfirmed\(preview\.confirmations, confirmed\)\}/.test(importFlow), true);
+const versionsPanel = fs.readFileSync(path.join(__dirname, "..", "..", "src", "components", "admin", "app-management", "ScheduleVersionsPanel.tsx"), "utf8");
+check("restoring sends what was confirmed, and offers no Restore for an unpublish", [/fromVersion: chosen\.preview\.publishedVersion, confirmed/.test(versionsPanel), /!canRestore\(version\) \? null/.test(versionsPanel)], [true, true]);
+check("the page's Unpublish asks first and names the version it saw", [/unpublishQuestion\(dayStatus\.day/.test(page), /dayPath\(dateStr, "\/unpublish"\)/.test(page), /fromVersion: dayStatus\.day\.publishedVersion/.test(page), /onUnpublish=\{handleUnpublish\}/.test(page)], [true, true, true, true]);
+check("one class is saved again with the yes the server asked for", /confirmed: asked\.map\(\(\{ rule \}\) => rule\)/.test(page), true);
 check("the import starts on the date shown, which starts on today in IST", [/useState\(dateKey\)/.test(importFlow), /useState<string>\(\(\) => todayKey\(\)\)/.test(page)], [true, true]);
 
 console.log("\nA date's status");
@@ -485,6 +496,39 @@ check("a published day: how many, and that the weekly timetable stays away", /^C
 check("classes from before versions count as published", /^Clear Wed\?/.test(clearDayQuestion(null, 4, "Wed") ?? ""), true);
 check("a date that only has weekly classes", /^Publish Wed with no classes\?/.test(clearDayQuestion(null, 0, "Wed") ?? ""), true);
 check("a date already without any: nothing to ask", clearDayQuestion(day(), 0, "Wed"), null);
+
+console.log("\nUnpublishing a date");
+check("an unpublished date: when it was withdrawn, and that the weekly timetable shows", publishedLabel(day({ status: "unpublished", publishedAt: "2026-12-17T04:30:00.000Z", publishedBy: "Asha" })), {
+  title: "Unpublished",
+  detail: "Withdrawn 17 Dec, 10:00 AM by Asha. The weekly timetable shows on this date.",
+});
+check("its version entry", [versionLabel(version({ action: "unpublish", classes: 0, summary: { added: 0, changed: 0, removed: 18 } })), versionDetail(version({ action: "unpublish", classes: 0, summary: { added: 0, changed: 0, removed: 18 } }))], [
+  "Unpublished",
+  "16 Dec, 5:12 PM by Asha · 18 classes switched off",
+]);
+check("an unpublish cannot be restored; anything else can", [canRestore(version({ action: "unpublish" })), canRestore(version({})), canRestore(version({ action: "clear" }))], [false, true, true]);
+const unpublishAsk = unpublishQuestion(day(), 4, "Wed") ?? "";
+check("the question: what is switched off, who is told, and that the versions stay", [/^Unpublish Wed\? Its 4 classes are switched off and the weekly timetable shows/.test(unpublishAsk), /notified that its schedule was withdrawn/.test(unpublishAsk), /counts as a first publish/.test(unpublishAsk)], [true, true, true]);
+check("a published date without classes can be unpublished too", /^Unpublish Wed\? The weekly timetable/.test(unpublishQuestion(day(), 0, "Wed") ?? ""), true);
+check("a date that is not published: nothing to ask", [unpublishQuestion(null, 0, "Wed"), unpublishQuestion(day({ status: "unpublished" }), 0, "Wed")], [null, null]);
+check(
+  "what it did",
+  [
+    unpublishedSentence({ changed: true, version: 4, firstPublish: false, summary: { added: 0, changed: 0, removed: 4 }, message: "", notified: { batches: ["Class 9 Sanyam", "Class 10 JEE"], teachers: ["Nitesh"] } }),
+    unpublishedSentence({ changed: true, version: 4, firstPublish: false, summary: { added: 0, changed: 0, removed: 0 }, message: "", notified: { batches: [], teachers: [] } }),
+  ],
+  ["4 classes switched off. 2 batches and 1 teacher notified.", "Nobody had to be told."],
+);
+
+console.log("\nWhat the admin confirms before publishing");
+const asked = [
+  { rule: "datePast" as const, message: "Wed 16 Dec is already over." },
+  { rule: "combinedAcrossClasses" as const, message: "Combined across classes: Class 9 Sanyam + Class 10 JEE, 4:30 PM with Priyanshu." },
+];
+check("each question must be ticked; none asked is nothing to tick", [allConfirmed(asked, []), allConfirmed(asked, ["datePast"]), allConfirmed(asked, ["combinedAcrossClasses", "datePast"]), allConfirmed(undefined, []), allConfirmed([], [])], [false, false, true, true, true]);
+const needsYes = Object.assign(new Error("Confirm this first"), { data: { code: "CONFIRMATION_NEEDED", confirmations: asked } });
+check("a refusal that asks: its questions; any other error: none", [confirmationsOf(needsYes).map((c) => c.rule), confirmationsOf(Object.assign(new Error("x"), { data: { code: "DAY_CHANGED" } })), confirmationsOf(new Error("offline")), confirmationsOf(null)], [["datePast", "combinedAcrossClasses"], [], [], []]);
+check("one class: the server's words, then whether to save anyway", confirmQuestion(asked.slice(1)), "Combined across classes: Class 9 Sanyam + Class 10 JEE, 4:30 PM with Priyanshu.\n\nSave it anyway?");
 
 console.log("\nThe published day, as it is read");
 const info = (over: Partial<DayInfo> = {}): DayInfo => ({

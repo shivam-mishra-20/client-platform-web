@@ -9,8 +9,11 @@ import { toast } from "sonner";
 import { Modal } from "@/components/ui/modal";
 import { apiFetch } from "@/lib/api";
 import {
+  allConfirmed,
+  canRestore,
   dayPath,
   publishedSentence,
+  refusalCode,
   versionDetail,
   versionLabel,
   type DayPreview,
@@ -19,6 +22,7 @@ import {
 } from "@/lib/schedule/scheduleDays";
 import { dayLabel } from "@/lib/schedule/sheetImport";
 import DayChanges from "./DayChanges";
+import DayConfirmations from "./DayConfirmations";
 import type { ScheduleImportIssue } from "./ScheduleImportReviewPanel";
 
 interface ScheduleVersionsPanelProps {
@@ -34,6 +38,7 @@ export default function ScheduleVersionsPanel({ dateKey, onClose, onRestored }: 
   const [error, setError] = useState("");
   const [chosen, setChosen] = useState<{ version: number; preview: DayPreview<ScheduleImportIssue> } | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
+  const [confirmed, setConfirmed] = useState<string[]>([]);
 
   useEffect(() => {
     let current = true;
@@ -54,6 +59,7 @@ export default function ScheduleVersionsPanel({ dateKey, onClose, onRestored }: 
         body: JSON.stringify({ version }),
       })) as DayPreview<ScheduleImportIssue>;
       setChosen({ version, preview });
+      setConfirmed([]);
     } catch (err) {
       setError(messageOf(err, "Could not compare this version."));
     } finally {
@@ -68,7 +74,7 @@ export default function ScheduleVersionsPanel({ dateKey, onClose, onRestored }: 
     try {
       const result = (await apiFetch(dayPath(dateKey, "/restore"), {
         method: "POST",
-        body: JSON.stringify({ version: chosen.version, fromVersion: chosen.preview.publishedVersion }),
+        body: JSON.stringify({ version: chosen.version, fromVersion: chosen.preview.publishedVersion, confirmed }),
       })) as DayPublished;
       toast.success(
         result.changed
@@ -77,6 +83,12 @@ export default function ScheduleVersionsPanel({ dateKey, onClose, onRestored }: 
       );
       onRestored();
     } catch (err) {
+      if (refusalCode(err) === "CONFIRMATION_NEEDED") {
+        // Something new to confirm (the date moved into the past meanwhile): ask again.
+        await look(chosen.version);
+        setError(messageOf(err, "Something still needs confirming."));
+        return;
+      }
       // Somebody changed the day since: the comparison is out of date.
       setChosen(null);
       setError(messageOf(err, "Could not restore this version."));
@@ -103,6 +115,12 @@ export default function ScheduleVersionsPanel({ dateKey, onClose, onRestored }: 
 
       {chosen ? (
         <div className="space-y-5">
+          <DayConfirmations
+            confirmations={chosen.preview.confirmations}
+            ticked={confirmed}
+            onChange={setConfirmed}
+            disabled={busy !== null}
+          />
           <DayChanges preview={chosen.preview} />
           <div className="flex justify-end gap-3">
             <button
@@ -116,7 +134,9 @@ export default function ScheduleVersionsPanel({ dateKey, onClose, onRestored }: 
             <button
               type="button"
               onClick={restore}
-              disabled={busy !== null || !chosen.preview.changed}
+              disabled={
+                busy !== null || !chosen.preview.changed || !allConfirmed(chosen.preview.confirmations, confirmed)
+              }
               className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
             >
               {busy !== null ? "Restoring…" : `Restore version ${chosen.version}`}
@@ -139,9 +159,11 @@ export default function ScheduleVersionsPanel({ dateKey, onClose, onRestored }: 
                 <span className="block text-sm text-slate-800">{versionLabel(version)}</span>
                 <span className="block text-[12px] text-slate-500">{versionDetail(version)}</span>
               </span>
-              {i === 0 ? (
+              {i === 0 && version.action === "unpublish" ? (
+                <span className="text-[12px] font-semibold text-slate-500">Weekly timetable shown</span>
+              ) : i === 0 ? (
                 <span className="text-[12px] font-semibold text-emerald-700">Shown now</span>
-              ) : (
+              ) : !canRestore(version) ? null : (
                 <button
                   type="button"
                   onClick={() => look(version.version)}

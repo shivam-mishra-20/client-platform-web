@@ -21,7 +21,18 @@ import { useClassLevels, useClassValues, useTenant } from "@/lib/tenant/context"
 import { bookableRooms, roomName, useScheduleRooms } from "@/lib/schedule/rooms";
 import { useBrand } from "@/lib/useBrand";
 import { addDays, dateKeyOf, formatDateKey, todayKey, weekdayOf } from "@/lib/istDate";
-import { clearDayQuestion, readDayStatus, type DayStatus } from "@/lib/schedule/scheduleDays";
+import {
+  clearDayQuestion,
+  confirmationsOf,
+  confirmQuestion,
+  dayPath,
+  readDayStatus,
+  refusalCode,
+  unpublishedSentence,
+  unpublishQuestion,
+  type DayPublished,
+  type DayStatus,
+} from "@/lib/schedule/scheduleDays";
 import { schedulePayload } from "@/lib/schedule/schedulePayload";
 import { coTeachersWithout, teacherNames as namesOfTeachers, teachersLabel, type CoTeacher } from "@/lib/schedule/teachers";
 import { extraSlots, readTimeSlots, timeSlotsPath, type TimeSlot, type TimeSlotView } from "@/lib/schedule/timeSlots";
@@ -678,19 +689,29 @@ export default function ScheduleManagement() {
           : undefined,
     });
 
+    const save = (body: object) =>
+      editingSchedule
+        ? apiFetch(`/schedule/${editingSchedule._id}`, { method: "PUT", body: JSON.stringify(body) })
+        : apiFetch("/schedule", { method: "POST", body: JSON.stringify(body) });
+
     setSubmitting(true);
     try {
+      try {
+        await save(payload);
+      } catch (error) {
+        // One teacher in one room with batches of different classes is not a
+        // clash: the server asks for a yes (409 CONFIRMATION_NEEDED), then saves.
+        const asked = confirmationsOf(error);
+        if (!asked.length) throw error;
+        if (!confirm(confirmQuestion(asked))) {
+          setFormError(asked.map(({ message }) => message).join(" "));
+          return;
+        }
+        await save({ ...payload, confirmed: asked.map(({ rule }) => rule) });
+      }
       if (editingSchedule) {
-        await apiFetch(`/schedule/${editingSchedule._id}`, {
-          method: "PUT",
-          body: JSON.stringify(payload),
-        });
         toast.success("Schedule updated successfully");
       } else {
-        await apiFetch("/schedule", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
         toast.success(
           formData.scheduleType === "regular"
             ? "Regular class added to timetable"
@@ -763,6 +784,52 @@ export default function ScheduleManagement() {
     } finally {
       setClearingDay(false);
     }
+  };
+
+  const [unpublishing, setUnpublishing] = useState(false);
+
+  /**
+   * Take the displayed date back: its daily classes are switched off, the weekly
+   * timetable shows on it again, and everyone who was told about it hears that
+   * it was withdrawn. Unlike Clear Day this tells people, and publishing the
+   * date again later is a first publish. The versions are kept.
+   */
+  const handleUnpublish = async () => {
+    const dateStr = customDateKey;
+    const dateLabel = formatDateKey(customDateKey, "en-IN", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
+    if (dayStatus?.dateKey !== dateStr) {
+      toast("This date's classes have not loaded yet. Try again in a moment.");
+      return;
+    }
+    const question = unpublishQuestion(dayStatus.day, dayStatus.classes, dateLabel);
+    if (!question) {
+      toast("This date is not published.");
+      return;
+    }
+    if (!confirm(question)) return;
+
+    setUnpublishing(true);
+    try {
+      const result = (await apiFetch(dayPath(dateStr, "/unpublish"), {
+        method: "POST",
+        // The version the admin was looking at: refused if someone changed the date since.
+        body: JSON.stringify(dayStatus.day ? { fromVersion: dayStatus.day.publishedVersion } : {}),
+      })) as DayPublished;
+      toast.success(`Unpublished. ${unpublishedSentence(result)}`);
+    } catch (error) {
+      toast.error((error as Error).message || "Failed to unpublish the date");
+      // DAY_CHANGED, NOT_PUBLISHED: what is shown is out of date.
+      if (!refusalCode(error)) return;
+    } finally {
+      setUnpublishing(false);
+    }
+    await loadTimetable(dateStr);
+    await loadSchedules();
   };
 
   const handleDelete = async (id: string) => {
@@ -1947,6 +2014,8 @@ export default function ScheduleManagement() {
               empty={dayStatus.classes === 0}
               onContinueDraft={() => setImporting({ dateKey: customDateKey, openDraft: true })}
               onShowVersions={() => setVersionsOf(customDateKey)}
+              onUnpublish={handleUnpublish}
+              unpublishing={unpublishing}
             />
           )}
           <HiddenClasses count={hiddenClasses} />

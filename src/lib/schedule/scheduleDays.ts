@@ -1,7 +1,8 @@
 /**
  * A date's daily schedule as the API describes it (`/schedule/days`, central-be
- * services/schedule/scheduleDays.ts): whether it is published and by whom, the
- * draft being worked on, what publishing would change, and its versions.
+ * services/schedule/scheduleDays.ts): whether it is published (or was, and was
+ * unpublished) and by whom, the draft being worked on, what publishing would
+ * change, what the admin is asked to confirm first, and its versions.
  * Reading and wording only; drawn by the Schedule page and the import screen.
  */
 import { IST_TIME_ZONE, isDateKey } from "../istDate";
@@ -43,7 +44,8 @@ export interface DraftReview {
 
 export interface DayStatus {
   dateKey: string;
-  status: "draft" | "published" | null;
+  /** "unpublished": it was published, and taken back; the weekly timetable shows on it. */
+  status: "draft" | "published" | "unpublished" | null;
   /** 0 while published: classes from before versions were kept. */
   publishedVersion: number;
   publishedAt: string | null;
@@ -64,6 +66,12 @@ export interface DayMessage {
   lines: string[];
 }
 
+/** What the admin is asked before publishing (central-be dayConfirmations.ts). None of it is an error. */
+export interface Confirmation {
+  rule: "datePast" | "dateFarAhead" | "combinedAcrossClasses";
+  message: string;
+}
+
 /** What publishing the draft, or restoring a version, would do. */
 export interface DayPreview<Issue = unknown> {
   firstPublish: boolean;
@@ -77,6 +85,8 @@ export interface DayPreview<Issue = unknown> {
     batches: (DayMessage & { classLevel: string; batch: string; label: string })[];
     teachers: (DayMessage & { teacherId: string; name: string })[];
   };
+  /** Each must be confirmed, by its rule, in the publish or restore that follows. */
+  confirmations?: Confirmation[];
 }
 
 export interface DayPublished {
@@ -90,7 +100,7 @@ export interface DayPublished {
 
 export interface DayVersion {
   version: number;
-  action: "publish" | "edit" | "clear" | "restore" | "existing";
+  action: "publish" | "edit" | "clear" | "restore" | "existing" | "unpublish";
   restoredFrom: number | null;
   source: DaySource;
   summary: ChangeCounts;
@@ -128,6 +138,12 @@ const when = (iso: string | null, name: string) =>
 
 /** "Published v3" and "16 Dec, 5:12 PM by Nitesh". */
 export function publishedLabel(day: DayStatus | null): { title: string; detail: string } {
+  if (day?.status === "unpublished") {
+    return {
+      title: "Unpublished",
+      detail: `Withdrawn ${when(day.publishedAt, day.publishedBy)}. The weekly timetable shows on this date.`,
+    };
+  }
   if (day?.status !== "published") {
     return { title: "Not published", detail: "The weekly timetable shows on this date." };
   }
@@ -170,6 +186,8 @@ export function versionLabel(version: DayVersion): string {
       return `Version ${version.restoredFrom ?? "?"} restored`;
     case "existing":
       return "Classes saved before versions were kept";
+    case "unpublish":
+      return "Unpublished";
     default:
       return ["Published", sourceLabel(version.source)].filter(Boolean).join(" ");
   }
@@ -177,6 +195,12 @@ export function versionLabel(version: DayVersion): string {
 
 /** "16 Dec, 5:12 PM by Asha · 18 classes · 1 changed" */
 export function versionDetail(version: DayVersion): string {
+  if (version.action === "unpublish") {
+    const off = version.summary.removed;
+    return [when(version.publishedAt, version.publishedBy), off ? `${classes(off)} switched off` : ""]
+      .filter(Boolean)
+      .join(" · ");
+  }
   return [
     when(version.publishedAt, version.publishedBy),
     version.classes ? classes(version.classes) : "no classes",
@@ -226,6 +250,51 @@ export function clearDayQuestion(day: DayStatus | null, shown: number, dateLabel
     "Other dates are not affected. No notification is sent to students or teachers.",
     published ? "You can bring the classes back from Versions." : "You can undo this by publishing a schedule for the date.",
   ].join("\n\n");
+}
+
+/** A version that can be published again; an unpublish had nothing to publish. */
+export const canRestore = (version: DayVersion): boolean => version.action !== "unpublish";
+
+/** Whether every question has been answered yes to. */
+export function allConfirmed(confirmations: Confirmation[] | undefined, ticked: string[]): boolean {
+  return (confirmations ?? []).every(({ rule }) => ticked.includes(rule));
+}
+
+/** The questions a refusal (409 CONFIRMATION_NEEDED) still asks; empty for any other error. */
+export function confirmationsOf(error: unknown): Confirmation[] {
+  if (refusalCode(error) !== "CONFIRMATION_NEEDED") return [];
+  const asked = (error as { data?: { confirmations?: unknown } }).data?.confirmations;
+  return Array.isArray(asked) ? (asked as Confirmation[]) : [];
+}
+
+/** What saving one class asks when the server wants a yes first (batches of two classes together). */
+export function confirmQuestion(asked: Confirmation[]): string {
+  return [...asked.map(({ message }) => message), "Save it anyway?"].join("\n\n");
+}
+
+/** What "Unpublish this date" asks first. Null: the date is not published. */
+export function unpublishQuestion(day: DayStatus | null, shown: number, dateLabel: string): string | null {
+  if (day?.status !== "published" && shown === 0) return null;
+  return [
+    `Unpublish ${dateLabel}? ${shown ? `Its ${classes(shown)} are switched off and the` : "The"} weekly timetable shows on this date again.`,
+    "Every batch and teacher who was told about this date is notified that its schedule was withdrawn.",
+    "The versions are kept. Publishing the date again later counts as a first publish.",
+  ].join("\n\n");
+}
+
+/** "4 classes switched off. 3 batches and 2 teachers notified." */
+export function unpublishedSentence(result: DayPublished): string {
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const { batches, teachers } = result.notified;
+  const off = result.summary.removed;
+  return [
+    off ? `${classes(off)} switched off.` : "",
+    batches.length || teachers.length
+      ? `${count(batches.length, "batch", "batches")} and ${count(teachers.length, "teacher", "teachers")} notified.`
+      : "Nobody had to be told.",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** An API refusal's code ("DRAFT_CHANGED"), or "". */

@@ -21,6 +21,7 @@ import {
 import { apiFetch, API_BASE, authFetch } from "@/lib/api";
 import { DraftSaver, unsentEdits, type ServerDraft } from "@/lib/schedule/draftSaver";
 import {
+  allConfirmed,
   dayPath,
   draftLabel,
   isScheduleDate,
@@ -33,6 +34,7 @@ import {
 } from "@/lib/schedule/scheduleDays";
 import { dayLabel, importFile, sheetFound, type TabChoice } from "@/lib/schedule/sheetImport";
 import DayChanges from "./DayChanges";
+import DayConfirmations from "./DayConfirmations";
 import SheetTabPicker from "./SheetTabPicker";
 import ScheduleImportReviewPanel, {
   ScheduleImportEntry,
@@ -138,6 +140,8 @@ export default function ScheduleImportFlow({
 
   // Publish step
   const [preview, setPreview] = useState<DayPreview<ScheduleImportIssue> | null>(null);
+  // The preview's questions the admin has ticked (a past date, batches of two classes together).
+  const [confirmed, setConfirmed] = useState<string[]>([]);
   const [busy, setBusy] = useState<"comparing" | "publishing" | "closing" | null>(null);
 
   // Done step
@@ -495,6 +499,7 @@ export default function ScheduleImportFlow({
         return;
       }
       setPreview(compared);
+      setConfirmed([]);
       setProblem(note);
       setStep("publish");
     } catch (err) {
@@ -514,7 +519,11 @@ export default function ScheduleImportFlow({
     try {
       const result = (await apiFetch(dayPath(scheduleDate, "/publish"), {
         method: "POST",
-        body: JSON.stringify({ draftUpdatedAt: preview.draftUpdatedAt, fromVersion: preview.publishedVersion }),
+        body: JSON.stringify({
+          draftUpdatedAt: preview.draftUpdatedAt,
+          fromVersion: preview.publishedVersion,
+          confirmed,
+        }),
       })) as DayPublished;
       saver.current?.forget();
       saver.current = null;
@@ -524,6 +533,10 @@ export default function ScheduleImportFlow({
       const code = refusalCode(err);
       if (code === "DAY_CHANGED") {
         await comparePublished("Someone else changed this date in the meantime. This is what publishing does now.");
+        return;
+      }
+      if (code === "CONFIRMATION_NEEDED") {
+        await comparePublished("Something below still needs confirming.");
         return;
       }
       if (code === "DRAFT_HAS_ERRORS") {
@@ -665,6 +678,12 @@ export default function ScheduleImportFlow({
                 {hintDay?.status === "published" && !hintDay.draft && (
                   <p className="text-[13px] text-slate-600">
                     This date is published. A new file is compared with it, and publishing changes only what differs.
+                  </p>
+                )}
+                {hintDay?.status === "unpublished" && !hintDay.draft && (
+                  <p className="text-[13px] text-slate-600">
+                    This date was unpublished. Publishing it again counts as a first publish: everyone with classes on it
+                    is sent the whole day.
                   </p>
                 )}
 
@@ -960,7 +979,13 @@ export default function ScheduleImportFlow({
 
             {step === "publish" && preview && (
               <>
-                <div className="flex-1 overflow-auto p-4 sm:p-6">
+                <div className="flex-1 overflow-auto p-4 sm:p-6 space-y-4">
+                  <DayConfirmations
+                    confirmations={preview.confirmations}
+                    ticked={confirmed}
+                    onChange={setConfirmed}
+                    disabled={busy !== null}
+                  />
                   <DayChanges preview={preview} />
                 </div>
                 <div className="shrink-0 border-t border-slate-200 px-4 sm:px-5 py-3 flex flex-wrap items-center justify-end gap-3">
@@ -981,7 +1006,7 @@ export default function ScheduleImportFlow({
                   </button>
                   <button
                     onClick={handlePublish}
-                    disabled={busy !== null}
+                    disabled={busy !== null || !allConfirmed(preview.confirmations, confirmed)}
                     className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-60"
                   >
                     {busy ? "Publishing…" : "Publish"}

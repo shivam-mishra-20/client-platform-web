@@ -1,9 +1,10 @@
 "use client";
 /**
  * Where the date on the Schedule page stands: published as which version, when
- * and by whom, and the draft somebody is working on, with the way back into it.
+ * and by whom (or unpublished), and the draft somebody is working on, with the
+ * way back into it. A published date can be unpublished from here.
  */
-import { History, PencilLine } from "lucide-react";
+import { History, PencilLine, Undo2 } from "lucide-react";
 import { draftLabel, publishedLabel, type DayStatus } from "@/lib/schedule/scheduleDays";
 
 interface ScheduleDayBarProps {
@@ -14,12 +15,23 @@ interface ScheduleDayBarProps {
   empty: boolean;
   onContinueDraft: () => void;
   onShowVersions: () => void;
+  /** Asks first; absent where the date cannot be unpublished from here. */
+  onUnpublish?: () => void;
+  unpublishing?: boolean;
 }
 
 const buttonCls =
   "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[13px] font-semibold text-slate-700 hover:border-emerald-400 hover:text-emerald-700";
 
-export default function ScheduleDayBar({ day, failed, empty, onContinueDraft, onShowVersions }: ScheduleDayBarProps) {
+export default function ScheduleDayBar({
+  day,
+  failed,
+  empty,
+  onContinueDraft,
+  onShowVersions,
+  onUnpublish,
+  unpublishing,
+}: ScheduleDayBarProps) {
   if (failed) {
     return (
       <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500">
@@ -28,6 +40,8 @@ export default function ScheduleDayBar({ day, failed, empty, onContinueDraft, on
     );
   }
   const published = day?.status === "published";
+  // Its versions are kept after it was taken back.
+  const hasVersions = published || day?.status === "unpublished";
   const { title, detail } = publishedLabel(day);
 
   return (
@@ -44,11 +58,19 @@ export default function ScheduleDayBar({ day, failed, empty, onContinueDraft, on
           {detail}
           {published && empty && " · No classes on this date"}
         </span>
-        {published && (
-          <button type="button" onClick={onShowVersions} className={`ml-auto ${buttonCls}`}>
-            <History className="h-3.5 w-3.5" aria-hidden="true" />
-            Versions
-          </button>
+        {hasVersions && (
+          <div className="ml-auto flex flex-wrap gap-2">
+            {published && onUnpublish && (
+              <button type="button" onClick={onUnpublish} disabled={unpublishing} className={`${buttonCls} disabled:opacity-60`}>
+                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {unpublishing ? "Unpublishing…" : "Unpublish this date"}
+              </button>
+            )}
+            <button type="button" onClick={onShowVersions} className={buttonCls}>
+              <History className="h-3.5 w-3.5" aria-hidden="true" />
+              Versions
+            </button>
+          </div>
         )}
       </div>
       {day?.draft && (
